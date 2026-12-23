@@ -140,13 +140,15 @@ export interface MorphismResult {
 4. **取消、超时、容错与缺节点处理**：
    - 支持 `ctx.signal` 中止与节点级 `timeoutMs`；
    - 节点级 `onError` 支持 `'skip'`（默认：保留上一步有效文本并记录结构化错误进 `Trace`）与 `'abort'`（中止整链）；
-   - 遇到未注册的 `morphismId`（例如跨机同步配置时某插件尚未安装）时，执行期按缺节点容错记录状态，
-     `<PipelineEditor>` 保留只读占位卡片与原始参数，绝不静默丢弃用户配置。
+   - 通用执行器将未注册的 `morphismId` 记为 `missing`，按 `onError` 继续或中止。
+     `<PipelineEditor>` 保留占位卡片与原始参数，允许用户移除该节点。
 
 ## 动态 Schema 与注册表
 
-- **算子定义（`MorphismDefinition`）**：注册 `id`、默认显示名/说明、角色标签（`rewrite` | `validate`）、
+- **算子定义（`MorphismDefinition`）** 包含 `id`、默认显示名与说明、角色标签（`rewrite` | `validate`）、
   执行属性（`local-deterministic` | `model` | `async`）、声明式 `ConfigSchema`、默认配置与算子实现。
+宿主可在注册时声明正整数 `maxInstances`，缺省不限。
+按 `morphismId` 计数，停用的节点仍占一个名额。
 - **轻量动态 Schema**：纯数据 JSON 结构，描述字段键名、类型（`boolean`、`number`、`string`、`enum`、
   `stringList`、`ref`）、默认值、约束与纯数据显隐条件
   （`visibleWhen: { field, equals | in | truthy }`，禁止函数或字符串表达式求值）。
@@ -154,6 +156,15 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
 - **纯数据管线配置（`PipelineSpec`）**：
   `version: 1` + 有序节点列表 `nodes: readonly { id, morphismId, enabled, config, onError?, timeoutMs? }[]`，
   经 JSON 往返序列化完全保真。
+
+`validatePipelineSpec` 校验数据结构和节点 ID。
+保存前，`validateRegisteredPipeline(value, registry)` 还校验算子是否已注册、
+实例数与每个节点的参数，成功时返回补齐 Schema 默认值的管线。
+错误路径指向具体节点与字段，如 `nodes[2].config.digits`。
+
+执行器在调用任何步骤之前检查整条管线的实例数。
+超限时原文保持不变，轨迹仅记录首个超限节点的 `invalid-config` 与 `max-instances`，并置 `aborted`。
+由此即使重复节点出现在末尾，前面的模型也不会被调用。
 
 ## 术语匹配与建议（`./glossary`）
 
@@ -226,6 +237,8 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
 
 - 垂直有序的线性轨道，按执行顺序展示算子卡片；支持上移/下移调序、一键启停、删除、从 Registry 添加算子，
   以及按动态 Schema 渲染的配置表单（`<SchemaConfigForm>`，通过注入 `resolveRefOptions` 渲染 `ref` 字段下拉项）。
+- 添加菜单只列出仍有名额的算子，全部满额时隐藏。外部更新令当前选择失效时清空选择。
+  删除节点会释放名额。
 - 卡片清晰标识「本地确定性 / 模型」与「改写 / 校验」徽章；遇到未注册 `morphismId` 时展示只读占位卡片并保留原始配置。
 
 ### 2. 统一改写审阅界面（`<RewriteReview>`）
@@ -256,6 +269,7 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
 
 | 场景 | 可观察结果 |
 | --- | --- |
+| 添加第三种算子 | 注册可调参数的混排空格步骤后，菜单和表单按定义呈现。调序改变模型收到的正文。保存后重放能独立撤回空格，也能还原全文。 |
 | 术语与缩写共用规则 | 登记 `A P I 设置 → 接口设置` 后，原文「打开 A P I 设置，查看 A P I」的第一处只给术语建议，第二处可合并为 `API`。上游增加前缀后仍只合并第二处。 |
 | 一元线性管线与冲突闭环 | 串联「缩写合并 → 模拟整段改写（`diffToPatches` + 多条 `advisories`）→ 弱校验器（`[]` + 整体 `meta`）」时，下游收到上一步已生效文本；重叠改写合并为支持分步回退的复合块；被覆盖的未预选建议标为 `superseded`，纯标注自动映射或挂靠；越界、重叠、同点双零宽插入与切破 UTF-16 代理对的 Patch 均被明确拒绝。 |
 | 内置缩写合并算子 | 注入 `@miorin/cs-ai-acronyms` + 用户层后，命中纯大写（`A P I → API`、`D S H → DSH`）、混合大小写（`I o T → IoT`、`N V M E → NVMe`）与字母+数字（`I P V 6 → IPv6`、`K 8 S → K8s`），默认 `preselect: true`；停用 `iOS` 后 `i O S` 保持原样不退化成 `i OS`；`M A P I`、`检查 m a p i`、`I P V 6 4`、`a C P`、`A    P    I`、`A\tP\tI`、围栏代码块、`Option A I think` 与选项/保留空格语境零误伤；`请选择 A I 模型`、`「A P I」`、`a C L I tool` 正常命中。 |

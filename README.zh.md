@@ -53,6 +53,25 @@ console.log(renderReviewedText(review)) // 用 API 调 DSH 并开启 IPv6。
 可调用 `setReviewItemStep(review, edit.id, stepIndex)` 回退到任意中间步骤（例如保留前置确定性缩写合并，
 仅撤销后置模型改写），全程零重调模型。
 
+## 让入口决定每个步骤可用几次
+
+注册时用 `maxInstances` 指定上限，缺省不限。停用的节点仍占名额。
+`PipelineEditor` 只列出可用步骤，全部满额时隐藏添加控件。
+
+```ts
+import { createMorphismRegistry, createSpacedAcronymsDefinition, validateRegisteredPipeline } from '@miorin/text-morphisms'
+
+const registry = createMorphismRegistry([{ ...createSpacedAcronymsDefinition(), maxInstances: 1 }])
+const checked = validateRegisteredPipeline({
+  version: 1,
+  nodes: [{ id: 'first', morphismId: 'spaced-acronyms', enabled: true, config: {} }],
+}, registry)
+if (checked.ok) console.log(checked.value.nodes[0].config) // { catalogueRef: 'active', preselect: true }
+```
+
+保存前检查校验结果，错误会指出未注册的步骤、超限节点或无效参数。
+`runPipeline` 在执行第一步之前中止超限计划，缺失步骤仍按 `onError` 处理。
+
 ## 在多个步骤间复用术语规则
 
 每个作用域编译一次索引。草稿可用一次扫描同时显示两种建议，等待用户确认。

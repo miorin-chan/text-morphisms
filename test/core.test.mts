@@ -18,10 +18,62 @@ import {
   validateConfig,
   validatePatches,
   validatePipelineSpec,
+  validateRegisteredPipeline,
   type ConfigSchema,
   type MorphismDefinition,
   type PipelineSpec,
 } from '../dist/core/index.js'
+
+test('registered plans normalize configs and report structural, missing and per-field failures', () => {
+  const def = createSpacedAcronymsDefinition()
+  const registry = createMorphismRegistry([def])
+  const node = { id: 'one', morphismId: def.id, enabled: false, config: {}, timeoutMs: 250 }
+  const spec = { version: 1, nodes: [node] }
+  assert.deepEqual(validateRegisteredPipeline(spec, registry), {
+    ok: true, value: { version: 1, nodes: [{ ...node, config: { catalogueRef: 'active', preselect: true } }] },
+  })
+  assert.deepEqual(node.config, {})
+  assert.deepEqual(validateRegisteredPipeline({ version: 1, nodes: [node, node] }, registry), {
+    ok: false, issues: [{ path: 'nodes[1].id', code: 'duplicate-node-id', params: { id: 'one' } }],
+  })
+  const invalid = { version: 1, nodes: [
+    { ...node, morphismId: 'unknown' },
+    { ...node, id: 'two', config: { preselect: 'yes' } },
+  ] }
+  assert.deepEqual(validateRegisteredPipeline(invalid, registry), { ok: false, issues: [
+    { path: 'nodes[0].morphismId', code: 'missing-morphism', params: { id: 'unknown' } },
+    { path: 'nodes[1].config.preselect', code: 'invalid-type', params: { expected: 'boolean' } },
+  ] })
+})
+
+test('maxInstances includes disabled nodes and stops the entire run before any side effects', async () => {
+  let calls = 0
+  const counted: MorphismDefinition = {
+    id: 'counted', label: 'Counted', execution: 'model', role: 'rewrite', schema: { fields: [] }, defaultConfig: {},
+    run() { calls++; return { patches: [{ start: 0, end: 0, to: '!' }] } },
+  }
+  for (const maxInstances of [0, -1, 1.5, Infinity, NaN]) {
+    assert.throws(() => createMorphismRegistry([{ ...counted, maxInstances }]), /positive integer/)
+  }
+  const registry = createMorphismRegistry([counted, { ...counted, id: 'limited', maxInstances: 2 }])
+  const nodes = ['counted', 'limited', 'counted', 'limited'].map((morphismId, i) => ({
+    id: `step-${i}`, morphismId, enabled: true, config: {},
+  }))
+  for (const enabled of [false, true]) {
+    const spec: PipelineSpec = { version: 1, nodes: [...nodes, { ...nodes[1], id: 'extra', enabled, onError: 'skip' }] }
+    const issues = [{ path: 'nodes[4].morphismId', code: 'max-instances', params: { id: 'limited', max: 2 } }]
+    assert.deepEqual(validateRegisteredPipeline(spec, registry), { ok: false, issues })
+    const trace = await runPipeline('input', spec, registry)
+    assert.equal(calls, 0)
+    assert.equal(trace.aborted, true)
+    assert.equal(trace.output, 'input')
+    assert.deepEqual(trace.steps.map(step => [step.nodeId, step.status, step.issues]), [['extra', 'invalid-config', issues]])
+  }
+  const valid: PipelineSpec = { version: 1, nodes }
+  assert.equal(validateRegisteredPipeline(valid, registry).ok, true)
+  assert.equal((await runPipeline('input', valid, registry)).output, '!!!!input')
+  assert.equal(calls, 4)
+})
 
 test('validatePatches accepts valid patches, normalizes no-ops, and rejects invalid ranges/overlaps/surrogates', () => {
   // Valid adjacent patches + zero-width insertion adjacent to non-empty edit.

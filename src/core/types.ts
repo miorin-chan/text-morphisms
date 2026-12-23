@@ -113,6 +113,8 @@ export type ValidationErrorCode =
   | 'unknown-field'
   | 'invalid-version'
   | 'duplicate-node-id'
+  | 'missing-morphism'
+  | 'max-instances'
   | 'invalid-enum'
   | 'out-of-range'
   | 'too-short'
@@ -131,6 +133,8 @@ export interface MorphismDefinition<Config = Record<string, unknown>> {
   readonly description?: string
   readonly role: MorphismRole
   readonly execution: MorphismExecution
+  /** Maximum number of nodes of this kind, including disabled nodes. Omit for unlimited reuse. */
+  readonly maxInstances?: number
   readonly schema: ConfigSchema
   readonly defaultConfig: Config
   readonly run: TextMorphism<Config>

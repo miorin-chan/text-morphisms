@@ -1,4 +1,4 @@
-import type { MorphismRegistry } from './registry.js'
+import { inspectInstances, type MorphismRegistry } from './registry.js'
 import { validateConfig } from './schema.js'
 import type {
   AbortSignalLike,
@@ -204,6 +204,15 @@ export async function runPipeline(
   registry: MorphismRegistry,
   ctx?: MorphismContext,
 ): Promise<PipelineTrace> {
+  // Check before running any step, including calls that cannot be undone.
+  const { excess } = inspectInstances(spec, registry)
+  if (excess) {
+    const step = noopStep(excess.node, 'invalid-config', original, nowMs(), {
+      issues: [excess.issue],
+      error: { code: 'max-instances', message: `Too many instances of "${excess.node.morphismId}"` },
+    })
+    return { original, output: original, steps: [step], aborted: true }
+  }
   let current = original
   const steps: StepTrace[] = []
   let aborted = false

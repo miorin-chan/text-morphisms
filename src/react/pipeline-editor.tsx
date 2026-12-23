@@ -1,5 +1,5 @@
 import * as React from 'react'
-import type { MorphismRegistry } from '../core/registry.js'
+import { inspectInstances, type MorphismRegistry } from '../core/registry.js'
 import { defaultConfigForSchema, validateConfig } from '../core/schema.js'
 import type { PipelineNodeSpec, PipelineSpec } from '../core/types.js'
 import {
@@ -50,7 +50,10 @@ export function PipelineEditor({
   const [expandedIds, setExpandedIds] = React.useState<ReadonlySet<string>>(() => new Set())
   const [selectedToAdd, setSelectedToAdd] = React.useState('')
 
-  const definitions = registry.list()
+  const definitions = registry.list().filter(inspectInstances(spec, registry).canAdd)
+  const selected = definitions.find(def => def.id === selectedToAdd)
+  // A controlled spec or registry can change while the user is choosing a step.
+  if (selectedToAdd && !selected) setSelectedToAdd('')
 
   const updateNodes = (nodes: readonly PipelineNodeSpec[]) => {
     onChange({ version: 1, nodes })
@@ -75,13 +78,12 @@ export function PipelineEditor({
   }
 
   const addNode = () => {
-    const def = registry.get(selectedToAdd)
-    if (!def) return
+    if (!selected) return
     const node: PipelineNodeSpec = {
-      id: nextNodeId(spec.nodes, def.id),
-      morphismId: def.id,
+      id: nextNodeId(spec.nodes, selected.id),
+      morphismId: selected.id,
       enabled: true,
-      config: { ...defaultConfigForSchema(def.schema), ...def.defaultConfig },
+      config: { ...defaultConfigForSchema(selected.schema), ...selected.defaultConfig },
     }
     updateNodes([...spec.nodes, node])
     setSelectedToAdd('')
@@ -205,12 +207,12 @@ export function PipelineEditor({
         <div className="tm-pipeline-add">
           <Select
             aria-label={messages.addMorphism}
-            value={selectedToAdd}
+            value={selected?.id ?? ''}
             placeholder={messages.selectMorphismPlaceholder}
             options={definitions.map(def => ({ value: def.id, label: def.label }))}
             onChange={setSelectedToAdd}
           />
-          <Button size="sm" variant="primary" disabled={!selectedToAdd} onClick={addNode}>
+          <Button size="sm" variant="primary" disabled={!selected} onClick={addNode}>
             {messages.addMorphism}
           </Button>
         </div>

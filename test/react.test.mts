@@ -10,7 +10,11 @@ import {
   createMorphismRegistry,
   createSpacedAcronymsDefinition,
   diffToPatches,
+  renderReviewedText,
   runPipeline,
+  setAllReviewItems,
+  toggleReviewItem,
+  validateRegisteredPipeline,
   type MorphismDefinition,
   type PipelineSpec,
 } from '../dist/core/index.js'
@@ -20,9 +24,80 @@ import {
   RewriteReview,
   SchemaConfigForm,
   type MorphismsPrimitives,
+  type PrimitiveButtonProps,
+  type PrimitiveSwitchProps,
 } from '../dist/react/index.js'
 
 const pkgRoot = resolve(fileURLToPath(new URL('..', import.meta.url)))
+
+test('adding a third pass reuses the menu, config form, reorder controls, JSON replay and undo', async () => {
+  const seen: string[] = []
+  const model: MorphismDefinition = {
+    id: 'model', label: 'Model', role: 'rewrite', execution: 'model', maxInstances: 1,
+    schema: { fields: [] }, defaultConfig: {},
+    run(text) { seen.push(text); return { patches: [] } },
+  }
+  const spacing: MorphismDefinition<{ digits: boolean }> = {
+    id: 'spacing', label: 'Espacement', role: 'rewrite', execution: 'local-deterministic', maxInstances: 1,
+    schema: { fields: [{ type: 'boolean', key: 'digits', label: 'Inclure les chiffres', default: false }] },
+    defaultConfig: { digits: false },
+    run(text, { digits }) {
+      const pattern = digits ? /(?<=[A-Za-z0-9])(?=\p{Script=Han})/gu : /(?<=[A-Za-z])(?=\p{Script=Han})/gu
+      return { patches: Array.from(text.matchAll(pattern), m => ({ start: m.index, end: m.index, to: ' ' })) }
+    },
+  }
+  const registry = createMorphismRegistry([{ ...createSpacedAcronymsDefinition(), maxInstances: 1 }, model, spacing])
+  const nodes = ['spaced-acronyms', 'model'].map(id => ({ id, morphismId: id, enabled: id !== 'model', config: {} }))
+  const menu = renderToStaticMarkup(React.createElement(PipelineEditor, {
+    spec: { version: 1, nodes }, registry, onChange: () => {}, messages: { addMorphism: 'Ajouter' },
+  }))
+  assert.match(menu, /Ajouter/)
+  assert.match(menu, /<option value="spacing">Espacement/)
+  assert.doesNotMatch(menu, /<option value="(model|spaced-acronyms)"/)
+  let config: Record<string, unknown> = {}
+  let field: PrimitiveSwitchProps | undefined
+  const form = renderToStaticMarkup(React.createElement(MorphismsPrimitivesProvider, {
+    primitives: { Switch: props => { field = props; return null } },
+  }, React.createElement(SchemaConfigForm, {
+    schema: spacing.schema, value: config, onChange: next => { config = next },
+  })))
+  assert.match(form, /Inclure les chiffres/)
+  assert.ok(field)
+  assert.equal(field.checked, false)
+  field.onChange(true)
+  assert.deepEqual(config, { digits: true })
+
+  let spec: PipelineSpec = { version: 1, nodes: [
+    nodes[0], { ...nodes[1], enabled: true }, { id: 'new', morphismId: 'spacing', enabled: true, config },
+  ] }
+  const input = '请查 A P I 和 GitHub文档第2页。'
+  async function replay() {
+    const checked = validateRegisteredPipeline(JSON.parse(JSON.stringify(spec)), registry)
+    assert.ok(checked.ok)
+    const trace = await runPipeline(input, checked.value, registry, {
+      resolveRef: () => ({ entries: [{ term: 'API', source: 'curated' }] }),
+    })
+    assert.equal(trace.output, '请查 API 和 GitHub 文档第2 页。')
+    const state = buildReviewState(trace)
+    assert.equal(state.edits.length, 3)
+    assert.equal(renderReviewedText(toggleReviewItem(state, state.edits[1].id)), '请查 API 和 GitHub文档第2 页。')
+    assert.equal(renderReviewedText(setAllReviewItems(state, false)), input)
+  }
+  await replay()
+  const moves: PrimitiveButtonProps[] = []
+  const full = renderToStaticMarkup(React.createElement(MorphismsPrimitivesProvider, {
+    primitives: { Button: props => { if (props['aria-label'] === 'Monter') moves.push(props); return null } },
+  }, React.createElement(PipelineEditor, {
+    spec, registry, onChange: next => { spec = next }, messages: { moveUp: 'Monter' },
+  })))
+  assert.doesNotMatch(full, /tm-pipeline-add/)
+  assert.match(full, /Espacement/)
+  assert.equal(moves.length, 3)
+  moves[2].onClick!()
+  assert.deepEqual(spec.nodes.map(n => n.id), ['spaced-acronyms', 'new', 'model'])
+  await replay()
+  assert.deepEqual(seen, ['请查 API 和 GitHub文档第2页。', '请查 API 和 GitHub 文档第2 页。'])
+})
 
 function walkFiles(dir: string): string[] {
   const out: string[] = []

@@ -54,6 +54,27 @@ For overlapping multi-step edits, `setReviewItemStep(review, edit.id, stepIndex)
 (for example keeping step 1's deterministic acronym merge while undoing a downstream model rewrite)
 without re-running any morphism.
 
+## Limit instances for one registry
+
+Set `maxInstances` when registering a pass.
+Omit it for unrestricted reuse. Disabled nodes count toward the limit.
+`PipelineEditor` offers only available passes and hides the add controls when the registry is full.
+
+```ts
+import { createMorphismRegistry, createSpacedAcronymsDefinition, validateRegisteredPipeline } from '@miorin/text-morphisms'
+
+const registry = createMorphismRegistry([{ ...createSpacedAcronymsDefinition(), maxInstances: 1 }])
+const checked = validateRegisteredPipeline({
+  version: 1,
+  nodes: [{ id: 'first', morphismId: 'spaced-acronyms', enabled: true, config: {} }],
+}, registry)
+if (checked.ok) console.log(checked.value.nodes[0].config) // { catalogueRef: 'active', preselect: true }
+```
+
+Before saving, check the returned issues for unknown passes, excess instances or invalid parameters.
+`runPipeline` aborts an over-limit plan before the first call.
+Missing passes retain their `onError` behavior.
+
 ## Share glossary rules across passes
 
 Compile once per scope. A draft can reuse one scan to show both sets of suggestions before applying either.
