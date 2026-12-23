@@ -4,6 +4,7 @@ All notable changes to `@miorin/text-morphisms` are documented in this file.
 
 ## Unreleased
 
+- Select pinned examples and retrieve related sentences locally from workspace and global lists in `./glossary`.
 - Share `maxInstances` across `PipelineEditor`, `validateRegisteredPipeline`, and `runPipeline`.
   An over-limit plan aborts before executing any step.
 - Add `./glossary` for layered term matching, protected spans, personal references, and `glossary-suggestions`.
