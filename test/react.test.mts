@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import * as React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import {
+  buildReviewState,
+  createMorphismRegistry,
+  createSpacedAcronymsDefinition,
+  diffToPatches,
+  runPipeline,
+  type MorphismDefinition,
+  type PipelineSpec,
+} from '../dist/core/index.js'
+import {
+  MorphismsPrimitivesProvider,
+  PipelineEditor,
+  RewriteReview,
+  SchemaConfigForm,
+  type MorphismsPrimitives,
+} from '../dist/react/index.js'
+
+const pkgRoot = resolve(fileURLToPath(new URL('..', import.meta.url)))
+
+function walkFiles(dir: string): string[] {
+  const out: string[] = []
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name)
+    if (statSync(full).isDirectory()) out.push(...walkFiles(full))
+    else out.push(full)
+  }
+  return out
+}
+
+test('PipelineEditor renders ordered track, badges, and read-only placeholder for unregistered morphisms', () => {
+  const registry = createMorphismRegistry([createSpacedAcronymsDefinition('default')])
+  const spec: PipelineSpec = {
+    version: 1,
+    nodes: [
+      { id: 'n1', morphismId: 'spaced-acronyms', enabled: true, config: { catalogueRef: 'default', preselect: true } },
+      { id: 'n2', morphismId: 'unknown-plugin-pass', enabled: true, config: { secretFlag: 42 } },
+    ],
+  }
+
+  const html = renderToStaticMarkup(
+    React.createElement(PipelineEditor, {
+      spec,
+      registry,
+      locale: 'zh',
+      onChange: () => {},
+    }),
+  )
+
+  assert.match(html, /Spaced acronyms/)
+  assert.match(html, /本地确定性/)
+  assert.match(html, /改写/)
+  // Unregistered morphism rendered as read-only placeholder preserving original JSON config.
+  assert.match(html, /data-missing="true"/)
+  assert.match(html, /未注册算子: unknown-plugin-pass/)
+  assert.match(html, /&quot;secretFlag&quot;: 42/)
+})
+
+test('SchemaConfigForm respects pure-data visibleWhen and formats localized validation errors', () => {
+  const def = createSpacedAcronymsDefinition('default')
+  const html = renderToStaticMarkup(
+    React.createElement(SchemaConfigForm, {
+      schema: def.schema,
+      value: { catalogueRef: 'default', extraAcronyms: ['DSH'], disabledAcronyms: [], preselect: true },
+      resolveRefOptions: kind => kind === 'acronyms' ? [{ value: 'default', label: 'CS/AI Default' }] : [],
+      issues: [{ path: 'extraAcronyms', code: 'too-many-items', params: { maxItems: 500 } }],
+      locale: 'zh',
+      onChange: () => {},
+    }),
+  )
+
+  assert.match(html, /CS\/AI Default/)
+  assert.match(html, /DSH/)
+  assert.match(html, /最多允许 500 项/)
+})
+
+test('RewriteReview renders compound step-by-step rollback buttons, advisories, suggestions, annotations, and custom primitives', async () => {
+  const acronymsDef = createSpacedAcronymsDefinition('ws')
+  const llmDef: MorphismDefinition<Record<string, unknown>> = {
+    id: 'llm',
+    label: 'LLM Polish',
+    role: 'rewrite',
+    execution: 'model',
+    schema: { fields: [] },
+    defaultConfig: {},
+    run(text) {
+      const next = text.replace('API 设置', '接口配置').replace('别发', '发送')
+      return {
+        patches: diffToPatches(text, next).map(p =>
+          text.slice(p.start, p.end).includes('别')
+            ? { ...p, preselect: false, meta: { advisories: [{ severity: 'warn', message: '否定词改动' }] } }
+            : p,
+        ),
+        meta: [{ severity: 'warn', message: '建议通读核对' }],
+      }
+    },
+  }
+  const validatorDef: MorphismDefinition<Record<string, unknown>> = {
+    id: 'val',
+    label: 'Validator',
+    role: 'validate',
+    execution: 'local-deterministic',
+    schema: { fields: [] },
+    defaultConfig: {},
+    run(text) {
+      const idx = text.indexOf('绘画')
+      return {
+        patches: idx >= 0 ? [{ start: idx, end: idx + 2, meta: { severity: 'warn', message: '确认是否为会话' } }] : [],
+      }
+    },
+  }
+
+  const registry = createMorphismRegistry([acronymsDef, llmDef, validatorDef])
+  const trace = await runPipeline(
+    '打开 A P I 设置，别发绘画通知。',
+    {
+      version: 1,
+      nodes: [
+        { id: 's1', morphismId: 'spaced-acronyms', enabled: true, config: { catalogueRef: 'ws' } },
+        { id: 's2', morphismId: 'llm', enabled: true, config: {} },
+        { id: 's3', morphismId: 'val', enabled: true, config: {} },
+      ],
+    },
+    registry,
+    { resolveRef: () => ({ entries: [{ term: 'API', source: 'curated' }] }) },
+  )
+  const reviewState = buildReviewState(trace)
+
+  // Render with custom injected host primitives to verify pluggable contract.
+  const customPrimitives: Partial<MorphismsPrimitives> = {
+    Badge: ({ children, tone }) => React.createElement('span', { 'data-host-badge': tone ?? 'neutral' }, children),
+  }
+
+  const html = renderToStaticMarkup(
+    React.createElement(
+      MorphismsPrimitivesProvider,
+      { primitives: customPrimitives },
+      React.createElement(RewriteReview, {
+        state: reviewState,
+        locale: 'zh',
+        onChange: () => {},
+      }),
+    ),
+  )
+
+  // Passage note, compound step rollback buttons, risky suggestion advisory, annotation, and custom badge rendered.
+  assert.match(html, /data-host-badge="warn"/)
+  assert.match(html, /建议通读核对/)
+  assert.match(html, /原文: A P I 设置/)
+  assert.match(html, /步 1 · s1: API 设置/)
+  assert.match(html, /步 2 · s2: 接口配置/)
+  assert.match(html, /否定词改动/)
+  assert.match(html, /确认是否为会话/)
+})
+
+test('built dist maintains zero runtime dependencies, zero DSH references, and zero Node ambient type leaks', () => {
+  const pkg = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')) as { dependencies?: unknown }
+  assert.equal(pkg.dependencies, undefined)
+
+  const distFiles = walkFiles(join(pkgRoot, 'dist'))
+  assert.ok(distFiles.some(file => file.endsWith('/core/index.js')))
+  assert.ok(distFiles.some(file => file.endsWith('/react/index.js')))
+
+  for (const file of distFiles) {
+    const content = readFileSync(file, 'utf8')
+    assert.doesNotMatch(content, /@deepseek-ai\//, `DSH ref leaked into ${file}`)
+    assert.doesNotMatch(content, /\/\/\/\s*<reference types="node"/, `Node reference leaked into ${file}`)
+    assert.doesNotMatch(content, /\bnode:fs\b|\bBuffer\b|\bNodeJS\b/, `Node ambient leaked into ${file}`)
+    if (file.includes('/dist/core/')) {
+      assert.doesNotMatch(content, /from ['"]react['"]/, `React leaked into core file ${file}`)
+    }
+  }
+})

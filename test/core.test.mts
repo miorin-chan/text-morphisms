@@ -1,0 +1,488 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import {
+  applyPatches,
+  buildReviewState,
+  createMorphismRegistry,
+  createSpacedAcronymsDefinition,
+  defaultConfigForSchema,
+  diffToPatches,
+  isFieldVisible,
+  parsePipelineSpec,
+  renderReviewedText,
+  runPipeline,
+  serializePipelineSpec,
+  setAllReviewItems,
+  setReviewItemStep,
+  toggleReviewItem,
+  validateConfig,
+  validatePatches,
+  validatePipelineSpec,
+  type ConfigSchema,
+  type MorphismDefinition,
+  type PipelineSpec,
+} from '../dist/core/index.js'
+
+test('validatePatches accepts valid patches, normalizes no-ops, and rejects invalid ranges/overlaps/surrogates', () => {
+  // Valid adjacent patches + zero-width insertion adjacent to non-empty edit.
+  const ok = validatePatches('hello world', [
+    { start: 0, end: 0, to: '> ' },
+    { start: 0, end: 5, to: 'Hello' },
+    { start: 6, end: 11, to: 'World', preselect: false },
+  ])
+  assert.equal(ok.ok, true)
+  if (ok.ok) {
+    assert.equal(ok.patches.length, 3)
+    assert.equal(ok.patches[0].preselect, true)
+    assert.equal(ok.patches[2].preselect, false)
+    assert.equal(applyPatches('hello world', ok.patches), '> Hello world')
+  }
+
+  // No-op replacement without metadata is stripped; with metadata becomes pure annotation.
+  const noop = validatePatches('alpha beta', [
+    { start: 0, end: 5, to: 'alpha' },
+    { start: 6, end: 10, to: 'beta', meta: { severity: 'warn', message: 'check beta' } },
+  ])
+  assert.equal(noop.ok, true)
+  if (noop.ok) {
+    assert.equal(noop.patches.length, 1)
+    assert.equal(noop.patches[0].to, undefined)
+    assert.equal(noop.patches[0].meta?.message, 'check beta')
+  }
+
+  // Reject out-of-bounds, reversed range, overlap, duplicate zero-width, and surrogate split.
+  const badBounds = validatePatches('abc', [{ start: 0, end: 5, to: 'x' }])
+  assert.equal(badBounds.ok, false)
+  if (!badBounds.ok) assert.equal(badBounds.errors[0].code, 'out-of-bounds')
+
+  const badRange = validatePatches('abc', [{ start: 2, end: 1, to: 'x' }])
+  assert.equal(badRange.ok, false)
+  if (!badRange.ok) assert.equal(badRange.errors[0].code, 'invalid-range')
+
+  const badOverlap = validatePatches('abcdef', [
+    { start: 0, end: 3, to: 'A' },
+    { start: 2, end: 5, to: 'B' },
+  ])
+  assert.equal(badOverlap.ok, false)
+  if (!badOverlap.ok) assert.equal(badOverlap.errors[0].code, 'unsorted-or-overlapping')
+
+  const badDupZero = validatePatches('abcdef', [
+    { start: 2, end: 2, to: 'X' },
+    { start: 2, end: 2, to: 'Y' },
+  ])
+  assert.equal(badDupZero.ok, false)
+  if (!badDupZero.ok) assert.equal(badDupZero.errors[0].code, 'duplicate-zero-width')
+
+  // Emoji '😀' occupies UTF-16 indices 0..2; offset 1 splits the surrogate pair.
+  const badSurrogate = validatePatches('😀 ok', [{ start: 0, end: 1, to: 'x' }])
+  assert.equal(badSurrogate.ok, false)
+  if (!badSurrogate.ok) assert.equal(badSurrogate.errors[0].code, 'surrogate-split')
+})
+
+test('diffToPatches performs lossless word-level diffs across CJK and English', () => {
+  const before = '然后，然后先别提交，检查一下 github 接口。'
+  const after = '先提交，检查一下 GitHub 接口。'
+  const patches = diffToPatches(before, after)
+  assert.ok(patches.length >= 2)
+  assert.equal(applyPatches(before, patches), after)
+
+  // Whitespace-only edit flagged in detail, and optionally skipped.
+  const wsAll = diffToPatches('a  b', 'a b')
+  assert.equal(applyPatches('a  b', wsAll), 'a b')
+  assert.equal(wsAll[0].meta?.detail?.whitespaceOnly, true)
+  const wsSkipped = diffToPatches('a  b', 'a b', { includeWhitespaceOnly: false })
+  assert.deepEqual(wsSkipped, [])
+})
+
+test('linear pipeline chains acronym merge -> LLM rewrite with multi-advisory -> weak validator and supports step-by-step rollback', async () => {
+  const acronymsDef = createSpacedAcronymsDefinition('ws-acronyms')
+
+  const mockLlmDef: MorphismDefinition<{ readonly mode: string }> = {
+    id: 'mock-llm-refine',
+    label: 'Mock LLM Refine',
+    role: 'rewrite',
+    execution: 'model',
+    schema: {
+      fields: [
+        {
+          key: 'mode',
+          type: 'enum',
+          label: 'Mode',
+          default: 'standard',
+          options: [{ value: 'standard', label: 'Standard' }],
+        },
+      ],
+    },
+    defaultConfig: { mode: 'standard' },
+    run(text) {
+      // Rewrite overlapping both API and UI from step 1 into one reordered phrase,
+      // plus alter an adjacent negation + number in one span.
+      const next = text
+        .replace('API 和 UI 设置', '接口与界面配置')
+        .replace('别超过3次', '发2次')
+      const patches = diffToPatches(text, next).map(patch => {
+        const beforeSlice = text.slice(patch.start, patch.end)
+        if (beforeSlice.includes('别') || beforeSlice.includes('3')) {
+          return {
+            ...patch,
+            preselect: false,
+            meta: {
+              source: 'mock-llm',
+              advisories: [
+                { severity: 'warn' as const, code: 'negation-changed', message: '否定词发生变化' },
+                { severity: 'warn' as const, code: 'number-changed', message: '数字由 3 变为 2' },
+              ],
+            },
+          }
+        }
+        return { ...patch, meta: { source: 'mock-llm' } }
+      })
+      return { patches }
+    },
+  }
+
+  const weakValidatorDef: MorphismDefinition<Record<string, unknown>> = {
+    id: 'weak-validator',
+    label: 'Weak Validator',
+    role: 'validate',
+    execution: 'local-deterministic',
+    schema: { fields: [] },
+    defaultConfig: {},
+    run(text) {
+      const idx = text.indexOf('绘画')
+      return {
+        patches: idx >= 0
+          ? [{ start: idx, end: idx + 2, meta: { severity: 'warn', code: 'homophone', message: '确认是否为「会话」' } }]
+          : [],
+        meta: [{ severity: 'warn', code: 'general-check', message: '本次口述包含潜在高风险改动，请通读核对。' }],
+      }
+    },
+  }
+
+  const registry = createMorphismRegistry([acronymsDef, mockLlmDef, weakValidatorDef])
+  const spec: PipelineSpec = {
+    version: 1,
+    nodes: [
+      { id: 'n1', morphismId: 'spaced-acronyms', enabled: true, config: { catalogueRef: 'ws-acronyms' } },
+      { id: 'n2', morphismId: 'mock-llm-refine', enabled: true, config: { mode: 'standard' } },
+      { id: 'n3', morphismId: 'weak-validator', enabled: true, config: {} },
+    ],
+  }
+
+  // Verify JSON round-trip preserves execution behavior.
+  const roundTripped = parsePipelineSpec(serializePipelineSpec(spec))
+  assert.equal(roundTripped.ok, true)
+  if (!roundTripped.ok) return
+
+  const original = '打开 A P I 和 U I 设置，先别超过3次绘画通知。'
+  const trace = await runPipeline(original, roundTripped.value, registry, {
+    scopeId: 'ws-1',
+    resolveRef(kind, id) {
+      if (kind === 'acronyms' && id === 'ws-acronyms') {
+        return { entries: [{ term: 'API', source: 'curated' }, { term: 'UI', source: 'curated' }] }
+      }
+      return undefined
+    },
+  })
+
+  assert.equal(trace.aborted, false)
+  // Step 1 produced active API & UI merges; step 2 saw clean API & UI!
+  assert.equal(trace.steps[0].after, '打开 API 和 UI 设置，先别超过3次绘画通知。')
+  // Step 2 applied the overlapping compound rewrite, while keeping the flagged negation+number patch preselect: false!
+  assert.equal(trace.output, '打开 接口与界面配置，先别超过3次绘画通知。')
+
+  const review = buildReviewState(trace)
+  assert.equal(review.edits.length, 1)
+  const compound = review.edits[0]
+  // Compound block preserves all 3 ordered snapshots: original -> after step 1 -> after step 2!
+  assert.equal(compound.steps.length, 3)
+  assert.equal(compound.steps[0].text, 'A P I 和 U I 设置')
+  assert.equal(compound.steps[1].text, 'API 和 UI 设置')
+  assert.equal(compound.steps[2].text, '接口与界面配置')
+  assert.equal(compound.activeStepIndex, 2)
+  assert.equal(renderReviewedText(review), '打开 接口与界面配置，先别超过3次绘画通知。')
+
+  // Step-by-step rollback: revert to step 1 keeps deterministic API & UI while undoing LLM rewrite!
+  const rolledToStep1 = setReviewItemStep(review, compound.id, 1)
+  assert.equal(renderReviewedText(rolledToStep1), '打开 API 和 UI 设置，先别超过3次绘画通知。')
+
+  // Full toggle reverts to step 0 (original), then toggles back to step 2 (final).
+  const rolledToOrig = toggleReviewItem(review, compound.id)
+  assert.equal(renderReviewedText(rolledToOrig), original)
+  const backToFinal = toggleReviewItem(rolledToOrig, compound.id)
+  assert.equal(renderReviewedText(backToFinal), '打开 接口与界面配置，先别超过3次绘画通知。')
+
+  // Unselected flagged suggestion preserves multiple advisories and can be explicitly enabled.
+  assert.equal(review.suggestions.length, 1)
+  assert.equal(review.suggestions[0].advisories.length, 2)
+  assert.equal(review.suggestions[0].superseded, false)
+  const acceptedRisky = toggleReviewItem(review, review.suggestions[0].id)
+  assert.equal(renderReviewedText(acceptedRisky), '打开 接口与界面配置，先发2次绘画通知。')
+
+  // Span annotation from step 3 mapped cleanly to '绘画', and passage note collected.
+  assert.equal(review.annotations.length, 1)
+  assert.equal(review.annotations[0].excerpt, '绘画')
+  assert.equal(review.passageNotes.length, 1)
+  assert.equal(review.passageNotes[0].meta.code, 'general-check')
+
+  // Bulk restore all returns exact original text.
+  assert.equal(renderReviewedText(setAllReviewItems(acceptedRisky, false)), original)
+})
+
+test('review state handles superseded suggestions, mutually exclusive conflicting suggestions, and annotation attachment', async () => {
+  const step1: MorphismDefinition<Record<string, unknown>> = {
+    id: 'step1',
+    label: 'Step 1',
+    role: 'rewrite',
+    execution: 'local-deterministic',
+    schema: { fields: [] },
+    defaultConfig: {},
+    run() {
+      return {
+        patches: [
+          // Will be superseded by step 2's active rewrite of 'foo'
+          { start: 0, end: 3, to: 'FOO', preselect: false },
+          // Will conflict with step 2's unselected suggestion on 'bar'
+          { start: 4, end: 7, to: 'BAR1', preselect: false },
+          // Pure annotation on 'foo' that should attach onto step 2's edit block
+          { start: 0, end: 3, meta: { severity: 'warn', message: 'watch foo' } },
+        ],
+      }
+    },
+  }
+  const step2: MorphismDefinition<Record<string, unknown>> = {
+    id: 'step2',
+    label: 'Step 2',
+    role: 'rewrite',
+    execution: 'local-deterministic',
+    schema: { fields: [] },
+    defaultConfig: {},
+    run() {
+      return {
+        patches: [
+          { start: 0, end: 3, to: 'Foo!', preselect: true },
+          { start: 4, end: 7, to: 'BAR2', preselect: false },
+        ],
+      }
+    },
+  }
+
+  // Note: step1 emits both [0,3) suggestion and [0,3) annotation? Those overlap in single step!
+  // Let's keep step1 valid by separating annotation into step0 (valid unary step) before step1 and step2!
+  const step0: MorphismDefinition<Record<string, unknown>> = {
+    id: 'step0',
+    label: 'Step 0',
+    role: 'validate',
+    execution: 'local-deterministic',
+    schema: { fields: [] },
+    defaultConfig: {},
+    run() {
+      return { patches: [{ start: 0, end: 3, meta: { severity: 'warn', message: 'watch foo' } }] }
+    },
+  }
+  const cleanStep1: MorphismDefinition<Record<string, unknown>> = {
+    ...step1,
+    run() {
+      return {
+        patches: [
+          { start: 0, end: 3, to: 'FOO', preselect: false },
+          { start: 4, end: 7, to: 'BAR1', preselect: false },
+        ],
+      }
+    },
+  }
+
+  const registry = createMorphismRegistry([step0, cleanStep1, step2])
+  const trace = await runPipeline(
+    'foo bar',
+    {
+      version: 1,
+      nodes: [
+        { id: 'n0', morphismId: 'step0', enabled: true, config: {} },
+        { id: 'n1', morphismId: 'step1', enabled: true, config: {} },
+        { id: 'n2', morphismId: 'step2', enabled: true, config: {} },
+      ],
+    },
+    registry,
+  )
+
+  const review = buildReviewState(trace)
+  // Annotation from step0 on 'foo' attached to step2's edit block on 'foo' -> 'Foo!'.
+  assert.equal(review.edits.length, 1)
+  assert.equal(review.edits[0].advisories.some(a => a.message === 'watch foo'), true)
+  assert.equal(review.annotations.length, 0)
+
+  // Suggestion on 'foo' is superseded and cannot be toggled on.
+  const fooSug = review.suggestions.find(s => s.to === 'FOO')!
+  assert.equal(fooSug.superseded, true)
+  assert.equal(fooSug.supersededByNodeId, 'n2')
+  assert.equal(toggleReviewItem(review, fooSug.id), review)
+
+  // Suggestions BAR1 and BAR2 share a conflictGroupId and are mutually exclusive.
+  const bar1 = review.suggestions.find(s => s.to === 'BAR1')!
+  const bar2 = review.suggestions.find(s => s.to === 'BAR2')!
+  assert.ok(bar1.conflictGroupId && bar1.conflictGroupId === bar2.conflictGroupId)
+
+  const withBar1 = toggleReviewItem(review, bar1.id)
+  assert.equal(renderReviewedText(withBar1), 'Foo! BAR1')
+  const switchedToBar2 = toggleReviewItem(withBar1, bar2.id)
+  assert.equal(renderReviewedText(switchedToBar2), 'Foo! BAR2')
+  assert.equal(switchedToBar2.suggestions.find(s => s.id === bar1.id)?.enabled, false)
+  assert.equal(switchedToBar2.suggestions.find(s => s.id === bar2.id)?.enabled, true)
+})
+
+test('pipeline honors missing morphism, invalid config, invalid patches, timeout, abort signal, and skip vs abort policy', async () => {
+  const badPatchDef: MorphismDefinition<Record<string, unknown>> = {
+    id: 'bad-patch',
+    label: 'Bad Patch',
+    role: 'rewrite',
+    execution: 'local-deterministic',
+    schema: { fields: [] },
+    defaultConfig: {},
+    run: () => ({ patches: [{ start: 0, end: 999, to: 'x' }] }),
+  }
+  const slowDef: MorphismDefinition<Record<string, unknown>> = {
+    id: 'slow',
+    label: 'Slow',
+    role: 'rewrite',
+    execution: 'async',
+    schema: { fields: [] },
+    defaultConfig: {},
+    run: () => new Promise(resolve => setTimeout(() => resolve({ patches: [] }), 200)),
+  }
+  const upperDef: MorphismDefinition<Record<string, unknown>> = {
+    id: 'upper',
+    label: 'Upper',
+    role: 'rewrite',
+    execution: 'local-deterministic',
+    schema: { fields: [{ key: 'prefix', type: 'string', label: 'Prefix', default: '', required: true }] },
+    defaultConfig: { prefix: 'ok' },
+    run: (_text, cfg) => ({ patches: [{ start: 0, end: 0, to: `${String(cfg.prefix)}:` }] }),
+  }
+
+  const registry = createMorphismRegistry([badPatchDef, slowDef, upperDef])
+
+  // Default policy 'skip' gracefully skips missing, invalid-config, invalid-patches, and timeout, then runs valid node.
+  const skipped = await runPipeline(
+    'hi',
+    {
+      version: 1,
+      nodes: [
+        { id: 'disabled', morphismId: 'upper', enabled: false, config: { prefix: 'x' } },
+        { id: 'missing', morphismId: 'does-not-exist', enabled: true, config: {} },
+        { id: 'bad-cfg', morphismId: 'upper', enabled: true, config: { prefix: '' } },
+        { id: 'bad-patch', morphismId: 'bad-patch', enabled: true, config: {} },
+        { id: 'slow', morphismId: 'slow', enabled: true, config: {}, timeoutMs: 15 },
+        { id: 'good', morphismId: 'upper', enabled: true, config: { prefix: 'GO' } },
+      ],
+    },
+    registry,
+  )
+  assert.equal(skipped.aborted, false)
+  assert.deepEqual(skipped.steps.map(s => s.status), [
+    'disabled', 'missing', 'invalid-config', 'invalid-patches', 'timeout', 'applied',
+  ])
+  assert.equal(skipped.output, 'GO:hi')
+
+  // Policy 'abort' halts pipeline immediately on error.
+  const aborted = await runPipeline(
+    'hi',
+    {
+      version: 1,
+      nodes: [
+        { id: 'missing', morphismId: 'does-not-exist', enabled: true, config: {}, onError: 'abort' },
+        { id: 'good', morphismId: 'upper', enabled: true, config: { prefix: 'GO' } },
+      ],
+    },
+    registry,
+  )
+  assert.equal(aborted.aborted, true)
+  assert.equal(aborted.steps.length, 1)
+  assert.equal(aborted.output, 'hi')
+
+  // External AbortSignal cancels execution.
+  const controller = new AbortController()
+  controller.abort()
+  const cancelled = await runPipeline(
+    'hi',
+    { version: 1, nodes: [{ id: 'good', morphismId: 'upper', enabled: true, config: { prefix: 'GO' } }] },
+    registry,
+    { signal: controller.signal },
+  )
+  assert.equal(cancelled.aborted, true)
+  assert.equal(cancelled.steps[0].status, 'cancelled')
+})
+
+test('dynamic schema validates all field types, pure-data visibility, and pipeline specs with structured error codes', () => {
+  const schema: ConfigSchema = {
+    fields: [
+      { key: 'enabled', type: 'boolean', label: 'Enabled', default: true },
+      { key: 'count', type: 'number', label: 'Count', default: 3, min: 1, max: 10, integer: true },
+      {
+        key: 'mode',
+        type: 'enum',
+        label: 'Mode',
+        default: 'fast',
+        options: [{ value: 'fast', label: 'Fast' }, { value: 'strict', label: 'Strict' }],
+      },
+      {
+        key: 'prompt',
+        type: 'string',
+        label: 'Prompt',
+        default: '',
+        required: true,
+        minLength: 2,
+        visibleWhen: { field: 'mode', equals: 'strict' },
+      },
+      { key: 'tags', type: 'stringList', label: 'Tags', default: [], maxItems: 2, itemMaxLength: 5 },
+      { key: 'model', type: 'ref', refKind: 'model', label: 'Model', required: true, visibleWhen: { field: 'enabled', truthy: true } },
+    ],
+  }
+
+  const defaults = defaultConfigForSchema(schema)
+  assert.equal(isFieldVisible(schema.fields[3], defaults), false)
+  assert.equal(isFieldVisible(schema.fields[3], { ...defaults, mode: 'strict' }), true)
+
+  // Hidden required field `prompt` does not fail when mode === 'fast'.
+  const valid = validateConfig(schema, { enabled: true, count: 5, mode: 'fast', tags: ['a', 'bb'], model: 'm1' })
+  assert.equal(valid.ok, true)
+
+  // Invalid cases emit structured error codes.
+  const invalid = validateConfig(schema, {
+    enabled: 'yes',
+    count: 1.5,
+    mode: 'unknown',
+    tags: ['toolong', 'b', 'c'],
+    extra: 1,
+  })
+  assert.equal(invalid.ok, false)
+  if (!invalid.ok) {
+    const codes = new Set(invalid.issues.map(i => i.code))
+    assert.ok(codes.has('unknown-field'))
+    assert.ok(codes.has('expected-boolean'))
+    assert.ok(codes.has('expected-integer'))
+    assert.ok(codes.has('invalid-enum-value'))
+    assert.ok(codes.has('too-many-items'))
+    assert.ok(codes.has('item-too-long'))
+  }
+
+  // Pipeline spec validation rejects duplicate node IDs, wrong version, bad timeout, bad JSON.
+  const badSpec = validatePipelineSpec({
+    version: 2,
+    nodes: [
+      { id: 'a', morphismId: 'm', enabled: true, config: {}, timeoutMs: -1, onError: 'boom' },
+      { id: 'a', morphismId: 'm', enabled: true, config: {} },
+    ],
+  })
+  assert.equal(badSpec.ok, false)
+  if (!badSpec.ok) {
+    const codes = new Set(badSpec.issues.map(i => i.code))
+    assert.ok(codes.has('invalid-version'))
+    assert.ok(codes.has('duplicate-node-id'))
+    assert.ok(codes.has('invalid-timeout'))
+    assert.ok(codes.has('invalid-error-policy'))
+  }
+  const badJson = parsePipelineSpec('{not json')
+  assert.equal(badJson.ok, false)
+  if (!badJson.ok) assert.equal(badJson.issues[0].code, 'invalid-json')
+})

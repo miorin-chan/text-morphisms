@@ -1,0 +1,250 @@
+# `@miorin/text-morphisms` 设计
+
+本文定义 `@miorin/text-morphisms` 独立同构库的产品边界、算子代数、动态 Schema、界面形态、分层不变量与验收标准。
+
+## 要解决的问题
+
+输入草稿与口述转写往往需要经过多种性质截然不同的文本处理：单字母缩写合并（`A P I → API`）、
+术语大小写与混排校对（`github → GitHub`）、大模型口述润色（去重、断句、改口与上下文纠错），
+以及只提示风险、不改文字的校验器。
+
+在早期的插件实现中，这些能力被拆成两套割裂的系统：口述润色先直接改字再叠出原位绿/红对照，
+草稿术语校对则保持原文不动、只在底纹与弹窗里等待手动打钩；确定性改写又容易误流进大模型提示词，白白消耗上下文预算。
+
+本质上，它们都是作用在文本上的可组合**改写算子（Morphism）**。
+将其抽成脱离宿主的独立同构库后，确定性本地改写、模型改写与只读风险校验共享同一套极简代数、
+同一套有序编排界面和同一套统一改写审阅界面，可被 DSH 插件、Web 编辑器或 CLI 复用。
+
+## 设计理念
+
+1. **严格一元、纯线性、函数式。** 每个算子从一段文本与只读上下文映射到结构化改写结果；管线按明确顺序串行推进，
+   每一步产出不可变快照，不引入隐式共享可变状态。
+2. **极简唯一原语。** 算子对外只输出字面区间 `Patch[]` 与整体 `Metadata`，不在协议层引入正则、
+   条件脚本等复杂匹配语法；任何复杂逻辑（Trie、词库守卫、正则或模型调用）都封装在算子内部。
+3. **自信原则（Happy Path）。** 只要算子对规则准确率有足够信心，对应改写就默认 `preselect: true` 走主路径；
+   偶发改错由用户在审阅界面单点取消或回退。
+   内部检测到高风险变化（如模型改写否定词或数字）时，算子主动将该条降为 `preselect: false` 并附带警示。
+4. **有序编排，不做自由画布。** 文本改写主流程天然偏线性。
+   节点编排界面采用类似配方轨道的有序列表（调序、启停、增删、按动态 Schema 配置参数），
+   拒绝容易拉乱且不适配窄屏的自由 2D 无限画布。
+5. **数据与代码分离、零运行时依赖。** 用户保存和分享的「管线配置」是纯 JSON 数据，不含可执行代码；
+   算子实现由宿主或应用注册进 Registry；本包保持零运行时依赖（词库、模型等均通过配置或只读上下文注入）。
+
+## 核心算子代数
+
+```ts
+export interface MorphismContext {
+  readonly signal?: AbortSignal
+  /** 按动态 Schema `ref` 槽位解析宿主作用域内的外部资产（如当前工作区词表或模型客户端） */
+  readonly resolveRef?: <T = unknown>(kind: string, id: string) => T | undefined
+  /** 可选只读作用域标识（如 workspaceId），供调用方缓存或诊断使用 */
+  readonly scopeId?: string | null
+}
+
+export type TextMorphism<Config = unknown> = (
+  text: string,
+  config: Config,
+  ctx?: MorphismContext,
+) => MorphismResult | Promise<MorphismResult>
+
+export type MetaSeverity = 'info' | 'warn'
+
+export interface PatchAdvisory {
+  readonly severity: MetaSeverity
+  readonly code?: string
+  readonly message: string
+}
+
+export interface PatchMeta {
+  readonly source?: string
+  readonly ruleKey?: string
+  readonly severity?: MetaSeverity
+  readonly message?: string
+  /** 支持在单个改写块上同时挂载多条风险警示（例如同一处同时触发否定词与数字改动） */
+  readonly advisories?: readonly PatchAdvisory[]
+  readonly detail?: Readonly<Record<string, string | number | boolean>>
+}
+
+export interface Patch {
+  /** UTF-16 左闭右开坐标，满足 0 <= start <= end <= text.length，且不得切破 UTF-16 代理对 */
+  readonly start: number
+  readonly end: number
+  /**
+   * 替换后的字面文本：
+   * - 存在字符串（含 "" 删除）表示文本改写；
+   * - 省略（undefined）表示原样不动，仅复用区间定位挂载 span 级 metadata。
+   */
+  readonly to?: string
+  /** 仅对带 `to` 的改写有效；默认 true（走 happy path） */
+  readonly preselect?: boolean
+  /** 局部（span 级）metadata */
+  readonly meta?: PatchMeta
+}
+
+export interface PassageMeta {
+  readonly severity: MetaSeverity
+  readonly code?: string
+  readonly message: string
+}
+
+export interface MorphismResult {
+  /** 空列表 [] 即 noop；模型或整段改写算子在内部通过共用 diffToPatches 折算为 patches */
+  readonly patches: readonly Patch[]
+  /** 整体（passage 级）metadata，用于不绑定具体区间的全局提示或风险警告 */
+  readonly meta?: readonly PassageMeta[]
+}
+```
+
+### 四类典型算子的统一表达
+
+- **确定性局部改写（如单字母缩写合并、词表大小写）**：直接产出带 `to` 的 `Patch[]`，默认 `preselect: true`，
+  `meta` 携带 `source` 与规范 `ruleKey`。
+- **模型整段改写（如口述润色）+ 内置变更校验**：模型先输出完整新文本，
+  算子内部调用库内置的 `diffToPatches(before, after)`（沿用经中英混排验证的 `Intl.Segmenter` 词级 LCS 对齐、
+  窄化、空白桥合并与 `MAX_CELLS` 保护策略）折算为 `Patch[]`。
+  凡是需要对比改写前后文本的校验器（例如检查否定词、数字、
+  日期变化的 `advisory`），**直接内聚在它所关心的改写算子内部运行**，
+  把警示挂到对应 `Patch.meta.advisories`（可顺手置 `preselect: false`）或写入 `PassageMeta`，
+  不改动外层算子的一元签名，也不破坏线性结构。
+- **独立强校验器（不改字，定位可疑片段）**：输出省略 `to` 的 `Patch[]`，
+  直接复用区间的坐标定位与映射能力呈现 span 级提醒。
+- **独立弱校验器（不改字，整体提示风险）**：输出 `patches: []` 与 `meta: [{ severity: 'warn', message }]`，
+  提醒用户通读核对。
+
+### 管线执行、组合与 Headless 审阅语义
+
+管线按节点顺序线性执行 $M_1 \to M_2 \to \dots \to M_n$，产出不可变执行轨迹 `PipelineTrace`：
+
+1. **单步输出严格校验（`validatePatches`）**：
+   - 坐标必须为整数且满足 `0 <= start <= end <= text.length`，不得切破 UTF-16 代理对（高/低代理项中间）；
+   - 按 `(start, end)` 升序且互不重叠：允许零宽插入（`start === end`）与紧邻的 `[end, ...)` 共存，但禁止同点双零宽插入；
+   - 无变化替换（`to === text.slice(start, end)`）若无 `meta` 则自动剥离，
+     若有 `meta` 则归一化为纯标注 Patch（移除 `to`）；
+   - 违反合法性不变式时视为该步执行失败，绝不静默截断或越界切片。
+2. **生效推进与冲突闭环**：
+   - 推向下一步 $M_{k+1}$ 的输入文本，只应用第 $k$ 步的**已生效改写**（带 `to` 且 `preselect !== false`）；
+   - **上游未预选建议与下游碰撞**：若上游 `preselect: false` 建议的区间被下游已生效改写覆盖，
+     该建议在审阅状态中标为 `superseded`（不再与下游独立冲突）；若多个 `preselect: false` 建议命中重叠区间，
+     在审阅状态机中按**互斥候选组**管理（启用其一自动取消冲突项）。
+   - **纯标注 Patch 的映射与挂靠**：省略 `to` 的纯标注若未命中已改区间，随下游编辑做坐标前向映射；
+     若落在下游已改区间内，自动挂靠到所属改写块/复合块的 `advisories` 列表中，不丢失也不悬空。
+3. **跨步重叠的复合块与分步回退（Headless 审阅状态机）**：
+   - 互不重叠的跨步已生效改写各自成为独立审阅项（保留来源节点标识）；
+   - 当下游已生效改写与一个或多个上游已生效改写区间重叠时，按原始坐标区间连通分量合并为一个**复合改写块**，
+     保留有序分步快照 `steps: readonly ReviewStepSnapshot[]`（`steps[0]` 为原文，后续依次为各触及节点的阶段文本，
+     末项为最终文本）与当前指针 `activeStepIndex`；
+   - `./core` 导出的 headless 审阅状态机支持：
+     - `toggleReviewItem(state, id)`（在最终态与原文间切换）；
+     - `setReviewItemStep(state, id, stepIndex)`（**支持分步回退**，例如保留步 1 的确定性 `API` 合并，
+       仅撤销步 2 的 LLM 改写）；
+     - `setAllReviewItems(state, enabled)` 与 `renderReviewedText(state)`；
+     - 所有交互均基于不可变 `PipelineTrace` 本地完成，零模型重调。
+4. **取消、超时、容错与缺节点处理**：
+   - 支持 `ctx.signal` 中止与节点级 `timeoutMs`；
+   - 节点级 `onError` 支持 `'skip'`（默认：保留上一步有效文本并记录结构化错误进 `Trace`）与 `'abort'`（中止整链）；
+   - 遇到未注册的 `morphismId`（例如跨机同步配置时某插件尚未安装）时，执行期按缺节点容错记录状态，
+     `<PipelineEditor>` 保留只读占位卡片与原始参数，绝不静默丢弃用户配置。
+
+## 动态 Schema 与注册表
+
+- **算子定义（`MorphismDefinition`）**：注册 `id`、默认显示名/说明、角色标签（`rewrite` | `validate`）、
+  执行属性（`local-deterministic` | `model` | `async`）、声明式 `ConfigSchema`、默认配置与算子实现。
+- **轻量动态 Schema**：纯数据 JSON 结构，描述字段键名、类型（`boolean`、`number`、`string`、`enum`、
+  `stringList`、`ref`）、默认值、约束与纯数据显隐条件
+  （`visibleWhen: { field, equals | in | truthy }`，禁止函数或字符串表达式求值）。
+Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码单一语言文案。
+- **纯数据管线配置（`PipelineSpec`）**：
+  `version: 1` + 有序节点列表 `nodes: readonly { id, morphismId, enabled, config, onError?, timeoutMs? }[]`，
+  经 JSON 往返序列化完全保真。
+
+## 内置首个确定性算子：单英文字母缩写合并（`spaced-acronyms`）
+
+本包保持**零运行时依赖**，不硬依赖 `@miorin/cs-ai-acronyms`：`spaced-acronyms` 通过结构化
+词表接口 `AcronymCatalogue { entries: readonly { term, source }[]; disabled?: readonly string[] }` 接收词
+表（可由节点配置直接传入，或经 `ref` 槽位调用 `ctx.resolveRef('acronyms', refId)` 动态解析当前工作区词表）。
+
+- **停用保护掩码**：`disabled` 中的词条在 Trie 中保留为 `{ to: null }` 掩码（而非直接删键），防止停用 `iOS`、
+  `vLLM` 或 `gRPC` 后 `i O S` 退化命中 `O S → OS` 错改成 `i OS`。
+- **支持形态**：纯大写（`API`、`DSH`、`HTTPS`、`AI`、`UI`、`IP`、`RAM`）、混合大小写逐字母缩写（`IoT`、
+  `DDoS`、`NVMe`、`LoRA`、`MoE`、`SaaS`、`iOS`、`gRPC`、`vLLM`）与纯字母数字缩写（`W3C`、
+  `S3`、`ES6`、`K8s`、`IPv4`、`IPv6`、`P2P`、`MP4`）。
+- **显式非目标**：第一版只处理单个水平空格分隔的单字符序列，暂不处理半粘连（`A PI`、`D SH`）与点分隔（`A.P.I`）。
+- **四重加固守卫**：
+  1. **整串拦截（覆盖大写、小写与尾部数字）**：
+     左右紧邻不得再出现「单空格 + 单字母（大写或小写）」或右侧紧邻「单空格 + 单数字」（拦截 `M A P I`、`A P I S`、
+     `A C P I`、`检查 m a p i`、`I P V 6 4`、`S 3 2`；已知保守取舍：句首大写的 `A C P U` 或 `I S S H` 宁漏不错；
+     小写冠词 `a` 后跟大写 `C L I` 如 `a C L I tool` 允许放行）。
+  2. **表面大小写约束**：
+     - 纯大写缩写要求全大写（`D S H`、`A P I`），
+       或仅限 ≥3 字符且左右不邻拉丁词时的全小写（如中文语境 `检查 d s h 的 a p i`）；
+       绝不接受首小写后大写的混杂形式（拦截 `a C P`）。
+     - 混合大小写缩写接受全大写（`I O T`、`N V M E`）或与目标逐位一致的大小写（`I o T`、`i O S`、`N V M e`）。
+     - 字母+数字缩写要求字母部分全大写或与目标逐位一致（如 `I P V 6`、`I P v 6`、`K 8 S`、`K 8 s`），
+       ≥3 字符且不邻拉丁词时允许全小写（如中文语境 `配置 k 8 s 集群`）。
+  3. **严格单空格分隔与禁制表符**：单字符之间只允许**单个水平空格**（`[ \u00A0\u3000]` 等单个 `\p{Zs}`），
+     拒绝 `\t`（`A\tP\tI`）与多空格对齐列（`A    P    I`）。
+  4. **局部语境、代码跳区与高危 2 字母守卫**：
+     - 代码跳区完整跳过围栏代码块（```` ```...``` ````）、行内反引号（`` `...` ``）、路径/URL/标识符与运算符，
+       同时放行中英文引号、书名号、括号（`「A P I」`、`“D S H”`、`[A P I]`）与 `U+FFFC` 芯片占位符作为合法词界。
+     - 同分句（前后约 20 字符）排除选项/按键/坐标/「保留空格」语境（注意只排除 `选项`，
+       **不排除过宽的 `选择`**，保证「请选择 A I 模型」「选择 A P I 密钥」正常命中）。
+     - **含 `A` / `I` 的独立 2 字母缩写**：仅允许全大写；当紧邻英文词上下文（例如前接英文
+       编号引导词 `Option/Grade/Plan/Step/Type/Part/Group/Class/Level/Section/Track/Case`
+       或后接英文小写实词/代词谓语如 `A I think` / `A I got` / `A I made` / `I P ...`，
+       或双侧均邻普通拉丁词且呈 `X I <verb/word>` 主语结构）时保守跳过，而中文混排（`打开 A I 设置`、`修改 U I`、
+       `换一个 I P`、`查看 I D`）及明确英文技术短语（`the U I panel`、`my I P`）正常命中，以完备正反例测试集锁定边界。
+- **输出元数据**：默认 `preselect: true`，每个 `Patch.meta` 携带显式 `source` 与 `ruleKey`（统一使用折叠后的规范键）。
+
+## 界面形态（`@miorin/text-morphisms/react`）
+
+提供两套同构、无宿主耦合的受控 React 组件，
+遵循可插拔 UI 原语契约（`MorphismsPrimitives`）与可注入本地化文案（`messages` / `translate`，内置中英默认文案）：
+
+### 1. 有序管线编排界面（`<PipelineEditor>`）
+
+- 垂直有序的线性轨道，按执行顺序展示算子卡片；支持上移/下移调序、一键启停、删除、从 Registry 添加算子，
+  以及按动态 Schema 渲染的配置表单（`<SchemaConfigForm>`，通过注入 `resolveRefOptions` 渲染 `ref` 字段下拉项）。
+- 卡片清晰标识「本地确定性 / 模型」与「改写 / 校验」徽章；遇到未注册 `morphismId` 时展示只读占位卡片并保留原始配置。
+
+### 2. 统一改写审阅界面（`<RewriteReview>`）
+
+- 首版定位为**独立受控的对照与列表审阅组件**（直接消费 `./core` headless 状态机，
+  不耦合任何 live textarea portal 覆盖层）：
+  - 默认展示 `preselect: true` 生效后的结果，支持逐处单点切换回原文、整段切换，
+    以及在复合改写块上按 `steps` 分步回退（保留前置确定性改写、单独撤销后置模型改写）；
+  - 清晰标注来源节点、跨步溯源、行内 span 级 `advisories` 以及顶部的整体 `PassageMeta` 风险条。
+
+## 子路径分层与不变量
+
+| 子路径 | 运行环境 | 职责与边界 |
+| --- | --- | --- |
+| `@miorin/text-morphisms`（重导出 `./core`） | 全环境（零 Node / DOM / React / DSH） | 核心类型、管线执行器、`validatePatches`、`diffToPatches`、headless 审阅状态机、动态 Schema 与校验、注册表及内置 `spaced-acronyms` 算子。 |
+| `@miorin/text-morphisms/react` | 浏览器 / React 18–19（零 DSH） | `<PipelineEditor>`、`<SchemaConfigForm>`、`<RewriteReview>`、内置默认原语与中英默认文案。 |
+
+### 必须维持的不变量
+
+1. **零运行时依赖、零 DSH 依赖**：`package.json` 不含 `dependencies`，`src/`、`test/`、
+   `dist/` 零 `@deepseek-ai/*` 引用；`./core` 零 Node/DOM/React 依赖；导出的 `.d.ts` 不泄漏 Node 环境类型。
+2. **可逆与零隐式重调**：审阅状态机中的所有单点切换、分步回退与整段切换均为纯本地状态更新，不触发模型重算。
+3. **不越权外发**：确定性本地算子绝不产生网络请求，也不会把自身产出注入下游模型提示词。
+
+## 与现有语音/草稿生态的远期对接规划
+
+本包先独立完成内核、内置 `spaced-acronyms` 算子与两套受控 React 组件，**第一阶段不改动现有 DSH 插件**。
+后续演进路线如下：
+
+- `dsh-draft-glossary` 的本地词库校对可封装为确定性算子，
+  并与 `spaced-acronyms` 在纯本地路径共享审阅与停用机制（显式排除出 `personalReferences`）；
+- `dsh-dictation-refine` 的模型润色（连同内置 `advisory` 校验）可封装为模型算子，
+  与确定性前置算子编排为自定义听写改写链路；
+- `@miorin/dsh-voice-dictation` 的原位对照覆盖层可直接对接 `./core` 的 headless 审阅状态机，无需重写 live DOM 镜像层。
+
+## 成功标准
+
+| 场景 | 可观察结果 |
+| --- | --- |
+| 一元线性管线与冲突闭环 | 串联「缩写合并 → 模拟整段改写（`diffToPatches` + 多条 `advisories`）→ 弱校验器（`[]` + 整体 `meta`）」时，下游收到上一步已生效文本；重叠改写合并为支持分步回退的复合块；被覆盖的未预选建议标为 `superseded`，纯标注自动映射或挂靠；越界、重叠、同点双零宽插入与切破 UTF-16 代理对的 Patch 均被明确拒绝。 |
+| 内置缩写合并算子 | 注入 `@miorin/cs-ai-acronyms` + 用户层后，命中纯大写（`A P I → API`、`D S H → DSH`）、混合大小写（`I o T → IoT`、`N V M E → NVMe`）与字母+数字（`I P V 6 → IPv6`、`K 8 S → K8s`），默认 `preselect: true`；停用 `iOS` 后 `i O S` 保持原样不退化成 `i OS`；`M A P I`、`检查 m a p i`、`I P V 6 4`、`a C P`、`A    P    I`、`A\tP\tI`、围栏代码块、`Option A I think` 与选项/保留空格语境零误伤；`请选择 A I 模型`、`「A P I」`、`a C L I tool` 正常命中。 |
+| 动态 Schema、容错与上下文 | 声明式 Schema 校验返回结构化 `code + params`，纯数据 `visibleWhen` 正常求值，非法配置拒绝；`ctx.resolveRef` 支持按作用域注入词表；`AbortSignal`、`timeoutMs`、`onError` 与未注册 `morphismId` 行为符合预期；`PipelineSpec` 经 JSON 往返后结果一致。 |
+| 有序编排与统一审阅界面 | `<PipelineEditor>` 支持调序、启停、增删、动态表单、未注册节点只读占位卡；`<RewriteReview>` 默认采用 `preselect: true` 项，支持单点切换、复合块分步回退、溯源与两级警示展示，默认原语与自定义注入原语双态均正常渲染。 |
+| 构建与依赖隔离 | `npm run check` 全绿，零运行时依赖、零 `@deepseek-ai/` 引用、零 Node 环境类型泄漏。 |

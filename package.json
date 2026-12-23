@@ -1,0 +1,79 @@
+{
+  "name": "@miorin/text-morphisms",
+  "version": "0.1.0",
+  "description": "Functional unary text-rewriting morphism pipeline, declarative dynamic schema, headless step-reversible review state, built-in spaced-acronyms pass, and isomorphic React editor/review UI.",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "text-processing",
+    "morphisms",
+    "pipeline",
+    "patches",
+    "diff",
+    "acronyms",
+    "react",
+    "typescript"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "default": "./dist/core/index.js"
+    },
+    "./react": {
+      "types": "./dist/react/index.d.ts",
+      "default": "./dist/react/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.zh.md",
+    "DESIGN.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "peerDependencies": {
+    "react": "^18.3.0 || ^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mts",
+    "prepare": "npm run build 1>&2",
+    "typecheck": "tsc -p tsconfig.core.json && tsc -p tsconfig.json",
+    "test:unit": "node --test test/*.test.mts",
+    "test": "npm run build && npm run test:unit",
+    "check": "npm run build && npm run typecheck && npm run test:unit && node scripts/build.mts --check"
+  },
+  "devDependencies": {
+    "@miorin/cs-ai-acronyms": "link:../cs-ai-acronyms",
+    "@types/node": "22.20.5",
+    "@types/react": "19.3.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "5.7.3"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/miorin-chan/text-morphisms.git"
+  },
+  "homepage": "https://github.com/miorin-chan/text-morphisms#readme",
+  "bugs": {
+    "url": "https://github.com/miorin-chan/text-morphisms/issues"
+  }
+}
