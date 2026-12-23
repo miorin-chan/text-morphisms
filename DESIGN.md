@@ -34,9 +34,9 @@
 
 ```ts
 export interface MorphismContext {
-  readonly signal?: AbortSignal
+  readonly signal?: AbortSignalLike
   /** 按动态 Schema `ref` 槽位解析宿主作用域内的外部资产（如当前工作区词表或模型客户端） */
-  readonly resolveRef?: <T = unknown>(kind: string, id: string) => T | undefined
+  readonly resolveRef?: (kind: string, id: string) => unknown
   /** 可选只读作用域标识（如 workspaceId），供调用方缓存或诊断使用 */
   readonly scopeId?: string | null
 }
@@ -155,11 +155,35 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
   `version: 1` + 有序节点列表 `nodes: readonly { id, morphismId, enabled, config, onError?, timeoutMs? }[]`，
   经 JSON 往返序列化完全保真。
 
-## 内置首个确定性算子：单英文字母缩写合并（`spaced-acronyms`）
+## 术语匹配与建议（`./glossary`）
 
-本包保持**零运行时依赖**，不硬依赖 `@miorin/cs-ai-acronyms`：`spaced-acronyms` 通过结构化
-词表接口 `AcronymCatalogue { entries: readonly { term, source }[]; disabled?: readonly string[] }` 接收词
-表（可由节点配置直接传入，或经 `ref` 槽位调用 `ctx.resolveRef('acronyms', refId)` 动态解析当前工作区词表）。
+`mergeTerms(base, global, workspace)` 按基础、全局、工作区的顺序覆盖同键规则。
+键只折叠 ASCII 大小写和水平空白。`compileTerms` 编译一次，供同作用域的本地校对、缩写合并和参考筛选共用。
+存储、作用域解析、输入校验、配额和发送授权由调用方管理。
+
+`scan(text)` 按原文从左至右做最长匹配，返回两组按位置排序的 UTF-16 半开区间。
+
+- `matches` 只包含有改动的候选。大小写纠正保留原文空格并预选，别名替换等待确认。
+- `ranges` 记录所有命中。正确写法、别名目标、停用项和跨层循环成员即使没有候选，也保护所在位置。
+
+`glossary-suggestions` 通过 `resolveRef('glossary', 'active')` 取得当前输入的扫描结果，同步生成补丁。
+`meta.source` 标识规则来源，`meta.ruleKey` 保留可停用的原始键，包括 `IP 地址` 对应的 `ip地址`。
+草稿可在同一份原文上分别调用两个算子，使用同一次扫描的候选和占用区间。
+预选只决定初始勾选，写入由编辑器控制。
+
+`GlossaryRequest` 和 `GlossaryViews` 描述同一次查询所需的缩写与个人参考视图。
+`personalReferences(index, vocabulary)` 从完整匹配中筛出个人规则，按键去重。
+随附词汇由 `vocabularyFor` 按调用方指定的数量选取，工作区优先。
+缩写算子的输出不会自动成为参考词条。
+
+## 单字符缩写合并（`spaced-acronyms`）
+
+算子用 `ctx.resolveRef('acronyms', catalogueRef)` 取得只读目录，默认引用 `active`。
+`AcronymCatalogueLike` 提供 `entries` 和可选的 `disabled`。
+`AcronymView` 还提供 `protectedRanges(text)`，按本步实际输入返回按起点升序排列的非空占用区间。
+先匹配完整缩写，再剔除相交补丁，相邻区间互不影响。
+前一步改变了文本时，调用方对新输入重新扫描。
+词条和停用项由目录统一管理，节点只配置来源与预选方式。
 
 - **停用保护掩码**：`disabled` 中的词条在 Trie 中保留为 `{ to: null }` 掩码（而非直接删键），防止停用 `iOS`、
   `vLLM` 或 `gRPC` 后 `i O S` 退化命中 `O S → OS` 错改成 `i OS`。
@@ -217,6 +241,7 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
 | 子路径 | 运行环境 | 职责与边界 |
 | --- | --- | --- |
 | `@miorin/text-morphisms`（重导出 `./core`） | 全环境（零 Node / DOM / React / DSH） | 核心类型、管线执行器、`validatePatches`、`diffToPatches`、headless 审阅状态机、动态 Schema 与校验、注册表及内置 `spaced-acronyms` 算子。 |
+| `@miorin/text-morphisms/glossary` | 同 `./core` | 术语分层、索引、建议算子和参考视图。只导入核心类型，核心也无需加载词表。 |
 | `@miorin/text-morphisms/react` | 浏览器 / React 18–19（零 DSH） | `<PipelineEditor>`、`<SchemaConfigForm>`、`<RewriteReview>`、内置默认原语与中英默认文案。 |
 
 ### 必须维持的不变量
@@ -224,23 +249,14 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
 1. **零运行时依赖、零 DSH 依赖**：`package.json` 不含 `dependencies`，`src/`、`test/`、
    `dist/` 零 `@deepseek-ai/*` 引用；`./core` 零 Node/DOM/React 依赖；导出的 `.d.ts` 不泄漏 Node 环境类型。
 2. **可逆与零隐式重调**：审阅状态机中的所有单点切换、分步回退与整段切换均为纯本地状态更新，不触发模型重算。
-3. **不越权外发**：确定性本地算子绝不产生网络请求，也不会把自身产出注入下游模型提示词。
-
-## 与现有语音/草稿生态的远期对接规划
-
-本包先独立完成内核、内置 `spaced-acronyms` 算子与两套受控 React 组件，**第一阶段不改动现有 DSH 插件**。
-后续演进路线如下：
-
-- `dsh-draft-glossary` 的本地词库校对可封装为确定性算子，
-  并与 `spaced-acronyms` 在纯本地路径共享审阅与停用机制（显式排除出 `personalReferences`）；
-- `dsh-dictation-refine` 的模型润色（连同内置 `advisory` 校验）可封装为模型算子，
-  与确定性前置算子编排为自定义听写改写链路；
-- `@miorin/dsh-voice-dictation` 的原位对照覆盖层可直接对接 `./core` 的 headless 审阅状态机，无需重写 live DOM 镜像层。
+3. **本地计算**。确定性本地算子不产生网络请求。
+   下游模型步骤收到上游已生效的正文，额外术语参考由宿主单独授权和传入。
 
 ## 成功标准
 
 | 场景 | 可观察结果 |
 | --- | --- |
+| 术语与缩写共用规则 | 登记 `A P I 设置 → 接口设置` 后，原文「打开 A P I 设置，查看 A P I」的第一处只给术语建议，第二处可合并为 `API`。上游增加前缀后仍只合并第二处。 |
 | 一元线性管线与冲突闭环 | 串联「缩写合并 → 模拟整段改写（`diffToPatches` + 多条 `advisories`）→ 弱校验器（`[]` + 整体 `meta`）」时，下游收到上一步已生效文本；重叠改写合并为支持分步回退的复合块；被覆盖的未预选建议标为 `superseded`，纯标注自动映射或挂靠；越界、重叠、同点双零宽插入与切破 UTF-16 代理对的 Patch 均被明确拒绝。 |
 | 内置缩写合并算子 | 注入 `@miorin/cs-ai-acronyms` + 用户层后，命中纯大写（`A P I → API`、`D S H → DSH`）、混合大小写（`I o T → IoT`、`N V M E → NVMe`）与字母+数字（`I P V 6 → IPv6`、`K 8 S → K8s`），默认 `preselect: true`；停用 `iOS` 后 `i O S` 保持原样不退化成 `i OS`；`M A P I`、`检查 m a p i`、`I P V 6 4`、`a C P`、`A    P    I`、`A\tP\tI`、围栏代码块、`Option A I think` 与选项/保留空格语境零误伤；`请选择 A I 模型`、`「A P I」`、`a C L I tool` 正常命中。 |
 | 动态 Schema、容错与上下文 | 声明式 Schema 校验返回结构化 `code + params`，纯数据 `visibleWhen` 正常求值，非法配置拒绝；`ctx.resolveRef` 支持按作用域注入词表；`AbortSignal`、`timeoutMs`、`onError` 与未注册 `morphismId` 行为符合预期；`PipelineSpec` 经 JSON 往返后结果一致。 |

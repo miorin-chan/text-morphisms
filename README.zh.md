@@ -9,6 +9,7 @@
 ## 导出子路径
 
 - `@miorin/text-morphisms` / `@miorin/text-morphisms/core`：全环境运行，零 Node / DOM / React / DSH 依赖。
+- `@miorin/text-morphisms/glossary` 提供术语分层、最长匹配、建议算子和个人参考。
 - `@miorin/text-morphisms/react`：同构受控 `<PipelineEditor>`、`<SchemaConfigForm>` 与 `<RewriteReview>`，
   支持通过 `MorphismsPrimitivesProvider` 注入宿主原生控件。
 
@@ -28,19 +29,19 @@ const catalogue = resolveDefaultAcronyms({
   extraLayers: [{ source: 'workspace', entries: ['DSH'] }],
 })
 
-const registry = createMorphismRegistry([createSpacedAcronymsDefinition('default')])
+const registry = createMorphismRegistry([createSpacedAcronymsDefinition()])
 
 const trace = await runPipeline(
   '用 A P I 调 D S H 并开启 I P V 6。',
   {
     version: 1,
     nodes: [
-      { id: 'acronyms', morphismId: 'spaced-acronyms', enabled: true, config: { catalogueRef: 'default' } },
+      { id: 'acronyms', morphismId: 'spaced-acronyms', enabled: true, config: {} },
     ],
   },
   registry,
   {
-    resolveRef: (kind, id) => kind === 'acronyms' && id === 'default' ? catalogue : undefined,
+    resolveRef: (kind, id) => kind === 'acronyms' && id === 'active' ? catalogue : undefined,
   },
 )
 
@@ -52,6 +53,30 @@ console.log(renderReviewedText(review)) // 用 API 调 DSH 并开启 IPv6。
 可调用 `setReviewItemStep(review, edit.id, stepIndex)` 回退到任意中间步骤（例如保留前置确定性缩写合并，
 仅撤销后置模型改写），全程零重调模型。
 
+## 在多个步骤间复用术语规则
+
+每个作用域编译一次索引。草稿可用一次扫描同时显示两种建议，等待用户确认。
+缩写步骤默认读取 `active` 目录。覆盖写法和停用项均在目录中配置。
+
+```ts
+import { spacedAcronymsMorphism } from '@miorin/text-morphisms/core'
+import { compileTerms, glossarySuggestionsMorphism, mergeTerms } from '@miorin/text-morphisms/glossary'
+
+const index = compileTerms(mergeTerms([], [], [{ from: 'A P I 设置', to: '接口设置' }]))
+const text = '打开 A P I 设置，查看 A P I。'
+const scan = index.scan(text)
+const view = {
+  entries: [{ term: 'API', source: 'public' }],
+  protectedRanges: (input: string) => (input === text ? scan : index.scan(input)).ranges,
+}
+const terms = glossarySuggestionsMorphism(text, {}, { resolveRef: () => scan })
+const merged = spacedAcronymsMorphism(text, {}, { resolveRef: () => view })
+console.log(terms.patches[0].to, merged.patches[0].to) // 接口设置 API
+```
+
+`scan.ranges` 也包含停用项、循环成员和已正确书写的短语，缩写步骤会跳过与它们相交的改动。
+上游改变正文后，按当前步骤的新输入重新扫描。
+
 ## React 组件
 
 ```tsx
@@ -60,4 +85,4 @@ import { MorphismsPrimitivesProvider, PipelineEditor, RewriteReview } from '@mio
 
 默认自带零依赖基础控件；传入 `MorphismsPrimitivesProvider` 即可无缝替换为宿主原生控件与主题样式。
 
-完整算子代数、不变量与远期接入规划见 [DESIGN.md](DESIGN.md)。
+完整算子代数、术语匹配和审阅语义见 [DESIGN.md](DESIGN.md)。

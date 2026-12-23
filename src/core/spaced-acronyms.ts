@@ -18,10 +18,13 @@ export interface AcronymCatalogueLike {
   readonly disabled?: readonly string[]
 }
 
+export interface AcronymView extends AcronymCatalogueLike {
+  /** Sorted, nonempty half-open UTF-16 spans reserved by explicit rules on this input. */
+  protectedRanges(text: string): readonly { start: number; end: number }[]
+}
+
 export interface SpacedAcronymsConfig {
   readonly catalogueRef?: string
-  readonly extraAcronyms?: readonly string[]
-  readonly disabledAcronyms?: readonly string[]
   readonly preselect?: boolean
 }
 
@@ -280,39 +283,14 @@ export const SPACED_ACRONYMS_ID = 'spaced-acronyms'
 
 export const SPACED_ACRONYMS_SCHEMA: ConfigSchema = {
   fields: [
-    { key: 'catalogueRef', type: 'ref', refKind: 'acronyms', label: 'Acronym catalogue', description: 'Reference to the resolved acronym catalogue for the active scope.' },
-    { key: 'extraAcronyms', type: 'stringList', label: 'Extra acronyms', description: 'Additional pure alphanumeric acronyms merged with highest priority.', default: [], maxItems: 500, itemMaxLength: 8 },
-    { key: 'disabledAcronyms', type: 'stringList', label: 'Disabled acronyms', description: 'Acronyms muted for this node (retained as protective Trie masks).', default: [], maxItems: 500, itemMaxLength: 8 },
+    { key: 'catalogueRef', type: 'ref', refKind: 'acronyms', label: 'Acronym catalogue', description: 'Reference to the resolved acronym catalogue for the active scope.', default: 'active' },
     { key: 'preselect', type: 'boolean', label: 'Preselect by default', description: 'Treat matched acronym merges as active on the happy path.', default: true },
   ],
 }
 
-function isAcronymCatalogueLike(value: unknown): value is AcronymCatalogueLike {
+function isAcronymCatalogueLike(value: unknown): value is AcronymCatalogueLike | AcronymView {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     && Array.isArray((value as { entries?: unknown }).entries)
-}
-
-function mergeNodeCatalogue(
-  base: AcronymCatalogueLike | undefined,
-  extra: readonly string[] | undefined,
-  disabled: readonly string[] | undefined,
-): AcronymCatalogueLike {
-  if (!extra?.length && !disabled?.length && base) return base
-  const active = new Map((base?.entries ?? []).map(e => [e.term.toLowerCase(), e]))
-  const muted = new Map((base?.disabled ?? []).map(t => [t.toLowerCase(), t]))
-  for (const raw of extra ?? []) {
-    const term = raw.trim()
-    if (!VALID_ACRONYM.test(term)) continue
-    active.set(term.toLowerCase(), { term, source: 'node' })
-    muted.delete(term.toLowerCase())
-  }
-  for (const raw of disabled ?? []) {
-    const term = raw.trim()
-    if (!VALID_ACRONYM.test(term)) continue
-    active.delete(term.toLowerCase())
-    muted.set(term.toLowerCase(), term)
-  }
-  return { entries: [...active.values()], disabled: [...muted.values()] }
 }
 
 export function spacedAcronymsMorphism(
@@ -320,12 +298,22 @@ export function spacedAcronymsMorphism(
   config: SpacedAcronymsConfig,
   ctx?: MorphismContext,
 ): MorphismResult {
-  const resolved = config.catalogueRef ? ctx?.resolveRef?.('acronyms', config.catalogueRef) : undefined
-  const catalogue = mergeNodeCatalogue(isAcronymCatalogueLike(resolved) ? resolved : undefined, config.extraAcronyms, config.disabledAcronyms)
-  return { patches: catalogue.entries.length ? matchSpacedAcronyms(text, catalogue, { preselect: config.preselect ?? true }) : [] }
+  const view = ctx?.resolveRef?.('acronyms', config.catalogueRef ?? 'active')
+  if (!isAcronymCatalogueLike(view) || !view.entries.length) return { patches: [] }
+  const patches = matchSpacedAcronyms(text, view, config)
+  if (!patches.length || !('protectedRanges' in view)) return { patches }
+
+  // Resolve whole runs before excluding spans so a protected suffix cannot expose a shorter match.
+  const ranges = view.protectedRanges(text)
+  let i = 0
+  const unprotected = patches.filter(({ start, end }) => {
+    while (i < ranges.length && ranges[i].end <= start) i++
+    return i === ranges.length || ranges[i].start >= end
+  })
+  return { patches: unprotected }
 }
 
-export function createSpacedAcronymsDefinition(defaultCatalogueRef?: string): MorphismDefinition<SpacedAcronymsConfig> {
+export function createSpacedAcronymsDefinition(defaultCatalogueRef = 'active'): MorphismDefinition<SpacedAcronymsConfig> {
   return {
     id: SPACED_ACRONYMS_ID,
     label: 'Spaced acronyms',
@@ -333,12 +321,7 @@ export function createSpacedAcronymsDefinition(defaultCatalogueRef?: string): Mo
     role: 'rewrite',
     execution: 'local-deterministic',
     schema: SPACED_ACRONYMS_SCHEMA,
-    defaultConfig: {
-      ...(defaultCatalogueRef !== undefined ? { catalogueRef: defaultCatalogueRef } : {}),
-      extraAcronyms: [],
-      disabledAcronyms: [],
-      preselect: true,
-    },
+    defaultConfig: { catalogueRef: defaultCatalogueRef, preselect: true },
     run: spacedAcronymsMorphism,
   }
 }

@@ -7,6 +7,9 @@ import {
   createSpacedAcronymsDefinition,
   matchSpacedAcronyms,
   runPipeline,
+  spacedAcronymsMorphism,
+  validateConfig,
+  type AcronymView,
 } from '../dist/core/index.js'
 
 const defaultCatalogue = resolveDefaultAcronyms({
@@ -131,8 +134,15 @@ test('Guard 4 protects high-risk 2-letter acronyms containing A or I in English 
   assert.equal(merge('Fix my I P address'), 'Fix my IP address')
 })
 
-test('spaced-acronyms works via MorphismRegistry + ctx.resolveRef with inline extra/disabled overrides', async () => {
+test('spaced-acronyms uses only the resolved catalogue and rejects node-local overrides', async () => {
   const registry = createMorphismRegistry([createSpacedAcronymsDefinition('default')])
+  const catalogue = resolveDefaultAcronyms({ extraLayers: [{ source: 'workspace', entries: ['XYZ'], disabled: ['iOS'] }] })
+  const schema = registry.get('spaced-acronyms')!.schema
+  for (const key of ['extraAcronyms', 'disabledAcronyms']) {
+    assert.deepEqual(validateConfig(schema, { [key]: ['iOS'] }), { ok: false, issues: [
+      { path: key, code: 'unknown-field', params: { field: key } },
+    ] })
+  }
   const trace = await runPipeline(
     '打开 A P I、X Y Z 和 i O S 与 O S',
     {
@@ -142,19 +152,27 @@ test('spaced-acronyms works via MorphismRegistry + ctx.resolveRef with inline ex
           id: 'acronyms',
           morphismId: 'spaced-acronyms',
           enabled: true,
-          config: {
-            catalogueRef: 'default',
-            extraAcronyms: ['XYZ'],
-            disabledAcronyms: ['iOS'],
-            preselect: true,
-          },
+          config: { catalogueRef: 'default', preselect: true },
         },
       ],
     },
     registry,
     {
-      resolveRef: (kind, id) => kind === 'acronyms' && id === 'default' ? defaultCatalogue : undefined,
+      resolveRef: (kind, id) => kind === 'acronyms' && id === 'default' ? catalogue : undefined,
     },
   )
   assert.equal(trace.output, '打开 API、XYZ 和 i O S 与 OS')
+})
+
+test('overlap blocks whole acronyms without exposing substrings or suppressing adjacent occurrences', () => {
+  const text = 'i O S，A P I，A P I，A P I。'
+  const view: AcronymView = {
+    ...defaultCatalogue,
+    protectedRanges: () => [{ start: 0, end: 1 }, { start: 5, end: 6 }, { start: 11, end: 13 }, { start: 22, end: 23 }],
+  }
+  const { patches } = spacedAcronymsMorphism(text, {}, { resolveRef: () => view })
+  assert.equal(applyPatches(text, patches), 'i O S，API，A P I，A P I。')
+  const plain = spacedAcronymsMorphism(text, { preselect: false }, { resolveRef: () => defaultCatalogue })
+  assert.deepEqual(plain.patches.map(p => p.to), ['iOS', 'API', 'API', 'API'])
+  assert.equal(applyPatches(text, plain.patches), text)
 })

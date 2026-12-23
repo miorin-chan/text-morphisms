@@ -10,6 +10,7 @@ Ships ES modules and TypeScript declarations with zero runtime dependencies.
 ## Entry points
 
 - `@miorin/text-morphisms` / `@miorin/text-morphisms/core` — zero Node, DOM, React, or host dependencies.
+- `@miorin/text-morphisms/glossary` — layered rules, longest-match scanning, suggestions, and personal references.
 - `@miorin/text-morphisms/react` — isomorphic controlled `<PipelineEditor>`, `<SchemaConfigForm>`,
   and `<RewriteReview>` with pluggable `MorphismsPrimitives`.
 
@@ -23,26 +24,25 @@ import {
   createSpacedAcronymsDefinition,
   renderReviewedText,
   runPipeline,
-  setReviewItemStep,
 } from '@miorin/text-morphisms'
 
 const catalogue = resolveDefaultAcronyms({
   extraLayers: [{ source: 'workspace', entries: ['DSH'] }],
 })
 
-const registry = createMorphismRegistry([createSpacedAcronymsDefinition('default')])
+const registry = createMorphismRegistry([createSpacedAcronymsDefinition()])
 
 const trace = await runPipeline(
   'Use A P I with D S H and I P V 6.',
   {
     version: 1,
     nodes: [
-      { id: 'acronyms', morphismId: 'spaced-acronyms', enabled: true, config: { catalogueRef: 'default' } },
+      { id: 'acronyms', morphismId: 'spaced-acronyms', enabled: true, config: {} },
     ],
   },
   registry,
   {
-    resolveRef: (kind, id) => kind === 'acronyms' && id === 'default' ? catalogue : undefined,
+    resolveRef: (kind, id) => kind === 'acronyms' && id === 'active' ? catalogue : undefined,
   },
 )
 
@@ -54,6 +54,32 @@ For overlapping multi-step edits, `setReviewItemStep(review, edit.id, stepIndex)
 (for example keeping step 1's deterministic acronym merge while undoing a downstream model rewrite)
 without re-running any morphism.
 
+## Share glossary rules across passes
+
+Compile once per scope. A draft can reuse one scan to show both sets of suggestions before applying either.
+The acronym pass defaults to the `active` catalogue.
+Supply overrides and disabled spellings in the catalogue.
+
+```ts
+import { spacedAcronymsMorphism } from '@miorin/text-morphisms/core'
+import { compileTerms, glossarySuggestionsMorphism, mergeTerms } from '@miorin/text-morphisms/glossary'
+
+const index = compileTerms(mergeTerms([], [], [{ from: 'A P I settings', to: 'Preferences' }]))
+const text = 'Open A P I settings, then check A P I.'
+const scan = index.scan(text)
+const view = {
+  entries: [{ term: 'API', source: 'public' }],
+  protectedRanges: (input: string) => (input === text ? scan : index.scan(input)).ranges,
+}
+const terms = glossarySuggestionsMorphism(text, {}, { resolveRef: () => scan })
+const merged = spacedAcronymsMorphism(text, {}, { resolveRef: () => view })
+console.log(terms.patches[0].to, merged.patches[0].to) // Preferences API
+```
+
+`scan.ranges` includes muted, cyclic, and already correct phrases.
+The acronym pass skips each overlapping edit.
+After an upstream step changes the text, resolve the scan against the new input.
+
 ## React usage
 
 ```tsx
@@ -63,4 +89,4 @@ import { MorphismsPrimitivesProvider, PipelineEditor, RewriteReview } from '@mio
 Wrap with `MorphismsPrimitivesProvider` to inject host UI controls (or omit it
 to use the built-in zero-dependency default primitives).
 
-See [DESIGN.md](DESIGN.md) for the morphism algebra, invariants, and long-term integration roadmap.
+See [DESIGN.md](DESIGN.md) for the morphism algebra, glossary semantics, and review invariants.

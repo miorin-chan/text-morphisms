@@ -2,6 +2,13 @@
 
 All notable changes to `@miorin/text-morphisms` are documented in this file.
 
+## Unreleased
+
+- Add `./glossary` for layered term matching, protected spans, personal references, and `glossary-suggestions`.
+- Resolve `spaced-acronyms` against the `active` catalogue by default and respect glossary spans on each input.
+  Move `extraAcronyms` and `disabledAcronyms` out of node configuration.
+  Supply them through the catalogue instead.
+
 ## 0.1.0 - 2026-12-23
 
 - Initial release with unary linear functional morphism pipeline (`runPipeline`, `validatePatches`,

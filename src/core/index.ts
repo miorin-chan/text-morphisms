@@ -26,6 +26,7 @@ export {
   matchSpacedAcronyms,
   spacedAcronymsMorphism,
   type AcronymCatalogueLike,
+  type AcronymView,
   type AcronymEntryLike,
   type CompiledAcronymCatalogue,
   type MatchSpacedAcronymsOptions,

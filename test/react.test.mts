@@ -66,10 +66,13 @@ test('SchemaConfigForm respects pure-data visibleWhen and formats localized vali
   const def = createSpacedAcronymsDefinition('default')
   const html = renderToStaticMarkup(
     React.createElement(SchemaConfigForm, {
-      schema: def.schema,
-      value: { catalogueRef: 'default', extraAcronyms: ['DSH'], disabledAcronyms: [], preselect: true },
+      schema: { fields: [...def.schema.fields,
+        { key: 'labels', label: 'Labels', type: 'stringList', default: [], visibleWhen: { field: 'preselect', equals: true } },
+        { key: 'hidden', label: 'Hidden', type: 'string', default: '', visibleWhen: { field: 'preselect', equals: false } },
+      ] },
+      value: { catalogueRef: 'default', labels: ['DSH'], preselect: true },
       resolveRefOptions: kind => kind === 'acronyms' ? [{ value: 'default', label: 'CS/AI Default' }] : [],
-      issues: [{ path: 'extraAcronyms', code: 'too-long', params: { max: 500 } }],
+      issues: [{ path: 'labels', code: 'too-long', params: { max: 500 } }],
       locale: 'zh',
       onChange: () => {},
     }),
@@ -77,6 +80,7 @@ test('SchemaConfigForm respects pure-data visibleWhen and formats localized vali
 
   assert.match(html, /CS\/AI Default/)
   assert.match(html, /DSH/)
+  assert.doesNotMatch(html, /Hidden/)
   assert.match(html, /不能超过 500/)
 })
 
