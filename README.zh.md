@@ -96,6 +96,9 @@ console.log(terms.patches[0].to, merged.patches[0].to) // 接口设置 API
 `scan.ranges` 也包含停用项、循环成员和已正确书写的短语，缩写步骤会跳过与它们相交的改动。
 上游改变正文后，按当前步骤的新输入重新扫描。
 
+同一入口的 `exampleReferences(global, workspace, excluded)` 提供例句视图。
+读取 `pinned` 获取固定句，调用 `search(text)` 按当前输入检索相关例句。
+
 ## React 组件
 
 ```tsx

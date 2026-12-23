@@ -187,6 +187,11 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
 随附词汇由 `vocabularyFor` 按调用方指定的数量选取，工作区优先。
 缩写算子的输出不会自动成为参考词条。
 
+`exampleReferences(global, workspace, excluded)` 优先取工作区例句，同句覆盖全局，排除项只作用于继承句。
+`pinned` 按保存顺序保留最多两条固定句。`search(text)` 按各分句与动态例句的相邻词元对计算 Dice 相似度，
+取至少三对重合且最高分超过 0.30 的前三句，同分按工作区优先、保存顺序排列。
+例句只供参考，不产生补丁。
+
 ## 单字符缩写合并（`spaced-acronyms`）
 
 算子用 `ctx.resolveRef('acronyms', catalogueRef)` 取得只读目录，默认引用 `active`。

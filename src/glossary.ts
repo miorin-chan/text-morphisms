@@ -1,16 +1,21 @@
 import type { AcronymView } from './core/spaced-acronyms.js'
 import type { MorphismContext, MorphismDefinition, MorphismResult } from './core/types.js'
+import type { ExampleReferences } from './examples.js'
+
+export * from './examples.js'
 
 export interface GlossaryRequest {
   sessionId: string
   workspaceId?: string
   acronyms: boolean
   references: boolean
+  examples?: boolean
 }
 
 export interface GlossaryViews {
   readonly acronyms?: AcronymView
   readonly references?: PersonalReferences
+  readonly examples?: ExampleReferences
 }
 
 export interface Rule {

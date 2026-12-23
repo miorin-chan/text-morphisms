@@ -101,6 +101,9 @@ console.log(terms.patches[0].to, merged.patches[0].to) // Preferences API
 The acronym pass skips each overlapping edit.
 After an upstream step changes the text, resolve the scan against the new input.
 
+For sentence examples, call `exampleReferences(global, workspace, excluded)` from the same entry point.
+Read `pinned` for fixed sentences and call `search(text)` on the current input for related sentences.
+
 ## React usage
 
 ```tsx
