@@ -1,23 +1,13 @@
-import type {
-  ConfigSchema,
-  PipelineNodeSpec,
-  PipelineSpec,
-  SchemaField,
-  ValidationIssue,
-} from './types.js'
+import type { ConfigSchema, PipelineNodeSpec, PipelineSpec, SchemaField, ValidationIssue } from './types.js'
 
 export type ValidationResult<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly issues: readonly ValidationIssue[] }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
 
-export function isFieldVisible(
-  field: SchemaField,
-  config: Readonly<Record<string, unknown>>,
-): boolean {
+export function isFieldVisible(field: SchemaField, config: Readonly<Record<string, unknown>>): boolean {
   const cond = field.visibleWhen
   if (!cond) return true
   const current = config[cond.field]
@@ -31,11 +21,7 @@ export function defaultConfigForSchema(schema: ConfigSchema): Record<string, unk
   const result: Record<string, unknown> = {}
   for (const field of schema.fields) {
     if (field.type === 'stringList') result[field.key] = [...field.default]
-    else if (field.type === 'ref') {
-      if (field.default !== undefined) result[field.key] = field.default
-    } else {
-      result[field.key] = field.default
-    }
+    else if (field.type !== 'ref' || field.default !== undefined) result[field.key] = field.default
   }
   return result
 }
@@ -46,111 +32,87 @@ export function validateConfig(
   options?: { readonly unknownFields?: 'reject' | 'strip' },
 ): ValidationResult<Record<string, unknown>> {
   if (!isRecord(raw)) {
-    return { ok: false, issues: [{ path: '', code: 'expected-object' }] }
+    return { ok: false, issues: [{ path: '', code: 'invalid-type', params: { expected: 'object' } }] }
   }
-  const mode = options?.unknownFields ?? 'reject'
   const fieldsByKey = new Map(schema.fields.map(field => [field.key, field]))
   const issues: ValidationIssue[] = []
-  const merged: Record<string, unknown> = {}
+  const merged = defaultConfigForSchema(schema)
 
-  if (mode === 'reject') {
-    for (const key of Object.keys(raw)) {
-      if (!fieldsByKey.has(key)) issues.push({ path: key, code: 'unknown-field', params: { field: key } })
+  for (const [key, val] of Object.entries(raw)) {
+    if (!fieldsByKey.has(key)) {
+      if ((options?.unknownFields ?? 'reject') === 'reject') {
+        issues.push({ path: key, code: 'unknown-field', params: { field: key } })
+      }
+      continue
     }
+    if (val !== undefined) merged[key] = val
   }
 
-  // First pass: populate defaults + raw values so visibility predicates see effective values.
-  for (const field of schema.fields) {
-    const provided = raw[field.key]
-    if (provided === undefined) {
-      if (field.type === 'stringList') merged[field.key] = [...field.default]
-      else if (field.type !== 'ref' || field.default !== undefined) merged[field.key] = field.default
-    } else {
-      merged[field.key] = provided
-    }
-  }
-
-  // Second pass: validate every field against its declared type and constraints.
   for (const field of schema.fields) {
     const value = merged[field.key]
     const visible = isFieldVisible(field, merged)
     if (value === undefined) {
-      if (visible && field.type === 'ref' && field.required) {
-        issues.push({ path: field.key, code: 'required' })
-      }
+      if (visible && field.type === 'ref' && field.required) issues.push({ path: field.key, code: 'required' })
       continue
     }
     if (!visible && raw[field.key] === undefined) continue
 
     switch (field.type) {
       case 'boolean':
-        if (typeof value !== 'boolean') issues.push({ path: field.key, code: 'expected-boolean' })
+        if (typeof value !== 'boolean') issues.push({ path: field.key, code: 'invalid-type', params: { expected: 'boolean' } })
         break
       case 'number':
-        if (typeof value !== 'number') {
-          issues.push({ path: field.key, code: 'expected-number' })
-        } else if (!Number.isFinite(value)) {
-          issues.push({ path: field.key, code: 'expected-finite-number' })
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          issues.push({ path: field.key, code: 'invalid-type', params: { expected: 'number' } })
         } else if (visible) {
           if (field.integer && !Number.isInteger(value)) {
-            issues.push({ path: field.key, code: 'expected-integer' })
+            issues.push({ path: field.key, code: 'invalid-type', params: { expected: 'integer' } })
           }
-          if (field.min !== undefined && value < field.min) {
-            issues.push({ path: field.key, code: 'number-too-small', params: { min: field.min } })
-          }
-          if (field.max !== undefined && value > field.max) {
-            issues.push({ path: field.key, code: 'number-too-large', params: { max: field.max } })
+          if ((field.min !== undefined && value < field.min) || (field.max !== undefined && value > field.max)) {
+            issues.push({
+              path: field.key,
+              code: 'out-of-range',
+              params: { ...(field.min !== undefined ? { min: field.min } : {}), ...(field.max !== undefined ? { max: field.max } : {}) },
+            })
           }
         }
         break
       case 'string':
+      case 'ref':
         if (typeof value !== 'string') {
-          issues.push({ path: field.key, code: 'expected-string' })
+          issues.push({ path: field.key, code: 'invalid-type', params: { expected: 'string' } })
         } else if (visible) {
-          if (field.required && !value.trim()) {
-            issues.push({ path: field.key, code: 'required' })
+          if (field.required && !value.trim()) issues.push({ path: field.key, code: 'required' })
+          if (field.type === 'string' && field.minLength !== undefined && value.length < field.minLength) {
+            issues.push({ path: field.key, code: 'too-short', params: { min: field.minLength } })
           }
-          if (field.minLength !== undefined && value.length < field.minLength) {
-            issues.push({ path: field.key, code: 'string-too-short', params: { minLength: field.minLength } })
-          }
-          if (field.maxLength !== undefined && value.length > field.maxLength) {
-            issues.push({ path: field.key, code: 'string-too-long', params: { maxLength: field.maxLength } })
+          if (field.type === 'string' && field.maxLength !== undefined && value.length > field.maxLength) {
+            issues.push({ path: field.key, code: 'too-long', params: { max: field.maxLength } })
           }
         }
         break
       case 'enum':
         if (typeof value !== 'string') {
-          issues.push({ path: field.key, code: 'expected-string' })
+          issues.push({ path: field.key, code: 'invalid-type', params: { expected: 'string' } })
         } else if (!field.options.some(opt => opt.value === value)) {
-          issues.push({ path: field.key, code: 'invalid-enum-value', params: { value } })
+          issues.push({ path: field.key, code: 'invalid-enum', params: { value } })
         }
         break
       case 'stringList':
         if (!Array.isArray(value) || !value.every(item => typeof item === 'string')) {
-          issues.push({ path: field.key, code: 'expected-string-array' })
+          issues.push({ path: field.key, code: 'invalid-type', params: { expected: 'string[]' } })
         } else {
           if (field.maxItems !== undefined && value.length > field.maxItems) {
-            issues.push({ path: field.key, code: 'too-many-items', params: { maxItems: field.maxItems } })
+            issues.push({ path: field.key, code: 'too-long', params: { max: field.maxItems } })
           }
           if (field.itemMaxLength !== undefined) {
             for (let i = 0; i < value.length; i++) {
               if (value[i].length > field.itemMaxLength) {
-                issues.push({
-                  path: `${field.key}[${i}]`,
-                  code: 'item-too-long',
-                  params: { maxLength: field.itemMaxLength },
-                })
+                issues.push({ path: `${field.key}[${i}]`, code: 'too-long', params: { max: field.itemMaxLength } })
               }
             }
           }
           merged[field.key] = [...value]
-        }
-        break
-      case 'ref':
-        if (typeof value !== 'string') {
-          issues.push({ path: field.key, code: 'expected-string' })
-        } else if (visible && field.required && !value.trim()) {
-          issues.push({ path: field.key, code: 'required' })
         }
         break
     }
@@ -161,14 +123,12 @@ export function validateConfig(
 
 export function validatePipelineSpec(raw: unknown): ValidationResult<PipelineSpec> {
   if (!isRecord(raw)) {
-    return { ok: false, issues: [{ path: '', code: 'expected-object' }] }
+    return { ok: false, issues: [{ path: '', code: 'invalid-type', params: { expected: 'object' } }] }
   }
   const issues: ValidationIssue[] = []
-  if (raw.version !== 1) {
-    issues.push({ path: 'version', code: 'invalid-version', params: { expected: 1 } })
-  }
+  if (raw.version !== 1) issues.push({ path: 'version', code: 'invalid-version', params: { expected: 1 } })
   if (!Array.isArray(raw.nodes)) {
-    issues.push({ path: 'nodes', code: 'expected-array' })
+    issues.push({ path: 'nodes', code: 'invalid-type', params: { expected: 'array' } })
     return { ok: false, issues }
   }
 
@@ -178,45 +138,31 @@ export function validatePipelineSpec(raw: unknown): ValidationResult<PipelineSpe
     const entry = raw.nodes[i]
     const prefix = `nodes[${i}]`
     if (!isRecord(entry)) {
-      issues.push({ path: prefix, code: 'expected-object' })
+      issues.push({ path: prefix, code: 'invalid-type', params: { expected: 'object' } })
       continue
     }
+    const before = issues.length
     const { id, morphismId, enabled, config, onError, timeoutMs } = entry
-    if (typeof id !== 'string' || !id.trim()) {
-      issues.push({ path: `${prefix}.id`, code: 'required' })
-    } else if (seenIds.has(id)) {
-      issues.push({ path: `${prefix}.id`, code: 'duplicate-node-id', params: { id } })
-    } else {
-      seenIds.add(id)
-    }
-    if (typeof morphismId !== 'string' || !morphismId.trim()) {
-      issues.push({ path: `${prefix}.morphismId`, code: 'required' })
-    }
-    if (typeof enabled !== 'boolean') {
-      issues.push({ path: `${prefix}.enabled`, code: 'expected-boolean' })
-    }
-    if (!isRecord(config)) {
-      issues.push({ path: `${prefix}.config`, code: 'expected-object' })
-    }
+    if (typeof id !== 'string' || !id.trim()) issues.push({ path: `${prefix}.id`, code: 'required' })
+    else if (seenIds.has(id)) issues.push({ path: `${prefix}.id`, code: 'duplicate-node-id', params: { id } })
+    else seenIds.add(id)
+    if (typeof morphismId !== 'string' || !morphismId.trim()) issues.push({ path: `${prefix}.morphismId`, code: 'required' })
+    if (typeof enabled !== 'boolean') issues.push({ path: `${prefix}.enabled`, code: 'invalid-type', params: { expected: 'boolean' } })
+    if (!isRecord(config)) issues.push({ path: `${prefix}.config`, code: 'invalid-type', params: { expected: 'object' } })
     if (onError !== undefined && onError !== 'skip' && onError !== 'abort') {
-      issues.push({ path: `${prefix}.onError`, code: 'invalid-error-policy' })
+      issues.push({ path: `${prefix}.onError`, code: 'invalid-enum', params: { value: String(onError) } })
     }
     if (timeoutMs !== undefined && (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
-      issues.push({ path: `${prefix}.timeoutMs`, code: 'invalid-timeout' })
+      issues.push({ path: `${prefix}.timeoutMs`, code: 'out-of-range', params: { min: 1 } })
     }
-    if (
-      typeof id === 'string' && id.trim() && typeof morphismId === 'string' && morphismId.trim()
-      && typeof enabled === 'boolean' && isRecord(config)
-      && (onError === undefined || onError === 'skip' || onError === 'abort')
-      && (timeoutMs === undefined || (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0))
-    ) {
+    if (issues.length === before) {
       nodes.push({
-        id,
-        morphismId,
-        enabled,
-        config: { ...config },
-        ...(onError !== undefined ? { onError } : {}),
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        id: id as string,
+        morphismId: morphismId as string,
+        enabled: enabled as boolean,
+        config: { ...(config as Record<string, unknown>) },
+        ...(onError !== undefined ? { onError: onError as 'skip' | 'abort' } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}),
       })
     }
   }
@@ -224,16 +170,12 @@ export function validatePipelineSpec(raw: unknown): ValidationResult<PipelineSpe
   return issues.length ? { ok: false, issues } : { ok: true, value: { version: 1, nodes } }
 }
 
-export function serializePipelineSpec(spec: PipelineSpec): string {
-  return JSON.stringify(spec, null, 2)
-}
+export const serializePipelineSpec = (spec: PipelineSpec): string => JSON.stringify(spec, null, 2)
 
 export function parsePipelineSpec(json: string): ValidationResult<PipelineSpec> {
-  let parsed: unknown
   try {
-    parsed = JSON.parse(json)
+    return validatePipelineSpec(JSON.parse(json))
   } catch {
     return { ok: false, issues: [{ path: '', code: 'invalid-json' }] }
   }
-  return validatePipelineSpec(parsed)
 }

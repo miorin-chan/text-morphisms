@@ -1,16 +1,12 @@
 import * as React from 'react'
 import {
+  buildReviewInlineSpans,
   setAllReviewItems,
   setReviewItemStep,
   toggleReviewItem,
 } from '../core/review.js'
-import type { ReviewEditItem, ReviewState } from '../core/types.js'
-import {
-  formatMessage,
-  resolveMessages,
-  type MorphismsLocale,
-  type MorphismsMessages,
-} from './messages.js'
+import type { PatchAdvisory, ReviewEditItem, ReviewState } from '../core/types.js'
+import { formatMessage, resolveMessages, type MorphismsLocale, type MorphismsMessages } from './messages.js'
 import { useMorphismsPrimitives } from './primitives.js'
 
 export interface RewriteReviewProps {
@@ -22,34 +18,18 @@ export interface RewriteReviewProps {
   readonly className?: string
 }
 
-interface InlineSpan {
-  readonly kind: 'plain' | 'edit' | 'suggestion' | 'annotation'
-  readonly start: number
-  readonly end: number
-  readonly id?: string
-}
-
-function buildInlineSpans(state: ReviewState): readonly InlineSpan[] {
-  const marked: InlineSpan[] = [
-    ...state.edits.map(edit => ({ kind: 'edit' as const, start: edit.start, end: edit.end, id: edit.id })),
-    ...state.suggestions
-      .filter(s => !s.superseded && s.enabled)
-      .map(s => ({ kind: 'suggestion' as const, start: s.start, end: s.end, id: s.id })),
-    ...state.annotations.map(a => ({ kind: 'annotation' as const, start: a.start, end: a.end, id: a.id })),
-  ].sort((a, b) => a.start - b.start || a.end - b.end)
-
-  const spans: InlineSpan[] = []
-  let cursor = 0
-  for (const item of marked) {
-    if (item.start < cursor) continue
-    if (item.start > cursor) spans.push({ kind: 'plain', start: cursor, end: item.start })
-    spans.push(item)
-    cursor = item.end
-  }
-  if (cursor < state.finalOutput.length) {
-    spans.push({ kind: 'plain', start: cursor, end: state.finalOutput.length })
-  }
-  return spans
+function AdvisoryBadges({ advisories }: { readonly advisories: readonly PatchAdvisory[] }) {
+  const { Badge } = useMorphismsPrimitives()
+  if (!advisories.length) return null
+  return (
+    <div className="tm-review-advisories">
+      {advisories.map((adv, i) => (
+        <Badge key={`${adv.code ?? i}-${adv.message}`} tone={adv.severity === 'warn' ? 'warn' : 'neutral'}>
+          {adv.message}
+        </Badge>
+      ))}
+    </div>
+  )
 }
 
 function stepButtonLabel(edit: ReviewEditItem, stepIndex: number, messages: MorphismsMessages): string {
@@ -59,10 +39,7 @@ function stepButtonLabel(edit: ReviewEditItem, stepIndex: number, messages: Morp
   return snap.nodeId ? `${base} · ${snap.nodeId}` : base
 }
 
-/**
- * Controlled unified rewrite review component built directly over `@miorin/text-morphisms/core`'s
- * headless review state machine. Zero model re-invocation on any toggle or step rollback.
- */
+/** Controlled unified rewrite review component over `./core`'s headless review state machine. */
 export function RewriteReview({
   state,
   onChange,
@@ -76,8 +53,7 @@ export function RewriteReview({
   const editsById = React.useMemo(() => new Map(state.edits.map(item => [item.id, item])), [state.edits])
   const suggestionsById = React.useMemo(() => new Map(state.suggestions.map(item => [item.id, item])), [state.suggestions])
   const annotationsById = React.useMemo(() => new Map(state.annotations.map(item => [item.id, item])), [state.annotations])
-  const inlineSpans = React.useMemo(() => buildInlineSpans(state), [state])
-
+  const inlineSpans = React.useMemo(() => buildReviewInlineSpans(state), [state])
   const hasItems = state.edits.length > 0 || state.suggestions.length > 0 || state.annotations.length > 0
 
   return (
@@ -125,29 +101,24 @@ export function RewriteReview({
               )
             }
             if (span.kind === 'suggestion' && span.id) {
-              const suggestion = suggestionsById.get(span.id)!
+              const s = suggestionsById.get(span.id)!
               return (
                 <button
-                  key={suggestion.id}
+                  key={s.id}
                   type="button"
                   className="tm-review-edit tm-review-suggestion"
-                  data-review-item-id={suggestion.id}
-                  onClick={() => onChange(toggleReviewItem(state, suggestion.id))}
+                  data-review-item-id={s.id}
+                  onClick={() => onChange(toggleReviewItem(state, s.id))}
                 >
-                  <del className="tm-review-del">{suggestion.from}</del>
-                  <span>{suggestion.to}</span>
+                  <del className="tm-review-del">{s.from}</del>
+                  <span>{s.to}</span>
                 </button>
               )
             }
             if (span.kind === 'annotation' && span.id) {
               const ann = annotationsById.get(span.id)!
               return (
-                <mark
-                  key={ann.id}
-                  className="tm-review-annotation"
-                  data-annotation-id={ann.id}
-                  title={ann.advisories.map(a => a.message).join(' · ')}
-                >
+                <mark key={ann.id} className="tm-review-annotation" data-annotation-id={ann.id} title={ann.advisories.map(a => a.message).join(' · ')}>
                   {ann.excerpt}
                 </mark>
               )
@@ -163,12 +134,8 @@ export function RewriteReview({
             <div className="tm-review-toolbar">
               <strong>{messages.reviewTitle}</strong>
               <div className="tm-review-bulk">
-                <Button size="sm" variant="primary" onClick={() => onChange(setAllReviewItems(state, true))}>
-                  {messages.acceptAll}
-                </Button>
-                <Button size="sm" variant="secondary" onClick={() => onChange(setAllReviewItems(state, false))}>
-                  {messages.restoreOriginal}
-                </Button>
+                <Button size="sm" variant="primary" onClick={() => onChange(setAllReviewItems(state, true))}>{messages.acceptAll}</Button>
+                <Button size="sm" variant="secondary" onClick={() => onChange(setAllReviewItems(state, false))}>{messages.restoreOriginal}</Button>
               </div>
             </div>
           )}
@@ -195,7 +162,6 @@ export function RewriteReview({
                     </Button>
                   </div>
                 </div>
-
                 {edit.steps.length > 2 && (
                   <div className="tm-review-steps" role="group" aria-label={edit.id}>
                     {edit.steps.map(step => (
@@ -211,16 +177,7 @@ export function RewriteReview({
                     ))}
                   </div>
                 )}
-
-                {edit.advisories.length > 0 && (
-                  <div className="tm-review-advisories">
-                    {edit.advisories.map((adv, i) => (
-                      <Badge key={`${adv.code ?? i}-${adv.message}`} tone={adv.severity === 'warn' ? 'warn' : 'neutral'}>
-                        {adv.message}
-                      </Badge>
-                    ))}
-                  </div>
-                )}
+                <AdvisoryBadges advisories={edit.advisories} />
               </div>
             )
           })}
@@ -228,44 +185,22 @@ export function RewriteReview({
           {state.suggestions.length > 0 && (
             <div className="tm-review-suggestions">
               <h4>{messages.suggestionSection}</h4>
-              {state.suggestions.map(suggestion => (
-                <div
-                  key={suggestion.id}
-                  className="tm-review-item"
-                  data-suggestion-id={suggestion.id}
-                  data-superseded={String(suggestion.superseded)}
-                >
+              {state.suggestions.map(s => (
+                <div key={s.id} className="tm-review-item" data-suggestion-id={s.id} data-superseded={String(s.superseded)}>
                   <div className="tm-review-item-head">
-                    <span className="tm-review-pair">
-                      <span>{suggestion.from} → <strong>{suggestion.to}</strong></span>
-                    </span>
+                    <span className="tm-review-pair">{s.from} → <strong>{s.to}</strong></span>
                     <div className="tm-review-provenance">
-                      <Badge tone="neutral">{suggestion.nodeId}</Badge>
-                      {suggestion.superseded ? (
-                        <Badge tone="muted">
-                          {formatMessage(messages.suggestionSuperseded, { node: suggestion.supersededByNodeId ?? '' })}
-                        </Badge>
+                      <Badge tone="neutral">{s.nodeId}</Badge>
+                      {s.superseded ? (
+                        <Badge tone="muted">{formatMessage(messages.suggestionSuperseded, { node: s.supersededByNodeId ?? '' })}</Badge>
                       ) : (
-                        <Button
-                          size="sm"
-                          variant={suggestion.enabled ? 'primary' : 'secondary'}
-                          aria-pressed={suggestion.enabled}
-                          onClick={() => onChange(toggleReviewItem(state, suggestion.id))}
-                        >
-                          {suggestion.enabled ? messages.suggestionDisable : messages.suggestionEnable}
+                        <Button size="sm" variant={s.enabled ? 'primary' : 'secondary'} aria-pressed={s.enabled} onClick={() => onChange(toggleReviewItem(state, s.id))}>
+                          {s.enabled ? messages.suggestionDisable : messages.suggestionEnable}
                         </Button>
                       )}
                     </div>
                   </div>
-                  {suggestion.advisories.length > 0 && (
-                    <div className="tm-review-advisories">
-                      {suggestion.advisories.map((adv, i) => (
-                        <Badge key={`${adv.code ?? i}-${adv.message}`} tone={adv.severity === 'warn' ? 'warn' : 'neutral'}>
-                          {adv.message}
-                        </Badge>
-                      ))}
-                    </div>
-                  )}
+                  <AdvisoryBadges advisories={s.advisories} />
                 </div>
               ))}
             </div>
@@ -280,13 +215,7 @@ export function RewriteReview({
                     <strong>{ann.excerpt}</strong>
                     <Badge tone="neutral">{ann.nodeId}</Badge>
                   </div>
-                  <div className="tm-review-advisories">
-                    {ann.advisories.map((adv, i) => (
-                      <Badge key={`${adv.code ?? i}-${adv.message}`} tone={adv.severity === 'warn' ? 'warn' : 'neutral'}>
-                        {adv.message}
-                      </Badge>
-                    ))}
-                  </div>
+                  <AdvisoryBadges advisories={ann.advisories} />
                 </div>
               ))}
             </div>

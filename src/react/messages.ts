@@ -37,16 +37,11 @@ export interface MorphismsMessages {
   readonly annotationSection: string
   readonly noChanges: string
   readonly validationRequired: string
-  readonly validationExpectedBoolean: string
-  readonly validationExpectedNumber: string
-  readonly validationExpectedInteger: string
-  readonly validationExpectedString: string
+  readonly validationInvalidType: string
   readonly validationInvalidEnum: string
-  readonly validationTooSmall: string
-  readonly validationTooLarge: string
+  readonly validationOutOfRange: string
   readonly validationTooShort: string
   readonly validationTooLong: string
-  readonly validationTooManyItems: string
   readonly validationGeneric: string
 }
 
@@ -85,16 +80,11 @@ export const MESSAGES_EN: MorphismsMessages = {
   annotationSection: 'Notes',
   noChanges: 'No changes to review.',
   validationRequired: 'This field is required.',
-  validationExpectedBoolean: 'Must be true or false.',
-  validationExpectedNumber: 'Must be a finite number.',
-  validationExpectedInteger: 'Must be an integer.',
-  validationExpectedString: 'Must be text.',
+  validationInvalidType: 'Expected {expected}.',
   validationInvalidEnum: 'Unsupported option.',
-  validationTooSmall: 'Must be at least {min}.',
-  validationTooLarge: 'Must be at most {max}.',
-  validationTooShort: 'Must be at least {minLength} characters.',
-  validationTooLong: 'Must be at most {maxLength} characters.',
-  validationTooManyItems: 'At most {maxItems} items allowed.',
+  validationOutOfRange: 'Value is out of range.',
+  validationTooShort: 'Must be at least {min}.',
+  validationTooLong: 'Must be at most {max}.',
   validationGeneric: 'Invalid value ({code}).',
 }
 
@@ -133,64 +123,44 @@ export const MESSAGES_ZH: MorphismsMessages = {
   annotationSection: '风险标注',
   noChanges: '暂无可审阅的改写。',
   validationRequired: '此项为必填。',
-  validationExpectedBoolean: '必须为布尔开关值。',
-  validationExpectedNumber: '必须为有效数字。',
-  validationExpectedInteger: '必须为整数。',
-  validationExpectedString: '必须为文本。',
+  validationInvalidType: '需要类型为 {expected}。',
   validationInvalidEnum: '不支持的选项。',
-  validationTooSmall: '不能小于 {min}。',
-  validationTooLarge: '不能大于 {max}。',
-  validationTooShort: '长度不能少于 {minLength} 个字符。',
-  validationTooLong: '长度不能超过 {maxLength} 个字符。',
-  validationTooManyItems: '最多允许 {maxItems} 项。',
+  validationOutOfRange: '数值超出允许范围。',
+  validationTooShort: '不能少于 {min}。',
+  validationTooLong: '不能超过 {max}。',
   validationGeneric: '配置值无效（{code}）。',
 }
 
-export function resolveMessages(
+export const resolveMessages = (
   locale: MorphismsLocale = 'en',
   overrides?: Partial<MorphismsMessages>,
-): MorphismsMessages {
+): MorphismsMessages => {
   const base = locale === 'zh' ? MESSAGES_ZH : MESSAGES_EN
   return overrides ? { ...base, ...overrides } : base
 }
 
-export function formatMessage(
+export const formatMessage = (
   template: string,
   vars?: Readonly<Record<string, string | number | boolean>>,
-): string {
-  if (!vars) return template
-  return template.replace(/\{(\w+)\}/g, (match, key: string) =>
-    key in vars ? String(vars[key]) : match,
-  )
-}
+): string =>
+  vars ? template.replace(/\{(\w+)\}/g, (m, k: string) => k in vars ? String(vars[k]) : m) : template
 
-export function roleLabel(role: MorphismRole, messages: MorphismsMessages): string {
-  return role === 'rewrite' ? messages.roleRewrite : messages.roleValidate
-}
+export const roleLabel = (role: MorphismRole, messages: MorphismsMessages): string =>
+  role === 'rewrite' ? messages.roleRewrite : messages.roleValidate
 
-export function executionLabel(execution: MorphismExecution, messages: MorphismsMessages): string {
-  switch (execution) {
-    case 'local-deterministic': return messages.execLocal
-    case 'model': return messages.execModel
-    case 'async': return messages.execAsync
-  }
-}
+export const executionLabel = (execution: MorphismExecution, messages: MorphismsMessages): string =>
+  execution === 'local-deterministic' ? messages.execLocal
+  : execution === 'model' ? messages.execModel
+  : messages.execAsync
 
 export function formatValidationIssue(issue: ValidationIssue, messages: MorphismsMessages): string {
   switch (issue.code) {
     case 'required': return messages.validationRequired
-    case 'expected-boolean': return messages.validationExpectedBoolean
-    case 'expected-number':
-    case 'expected-finite-number': return messages.validationExpectedNumber
-    case 'expected-integer': return messages.validationExpectedInteger
-    case 'expected-string': return messages.validationExpectedString
-    case 'invalid-enum-value': return messages.validationInvalidEnum
-    case 'number-too-small': return formatMessage(messages.validationTooSmall, issue.params)
-    case 'number-too-large': return formatMessage(messages.validationTooLarge, issue.params)
-    case 'string-too-short': return formatMessage(messages.validationTooShort, issue.params)
-    case 'string-too-long': return formatMessage(messages.validationTooLong, issue.params)
-    case 'too-many-items': return formatMessage(messages.validationTooManyItems, issue.params)
-    case 'item-too-long': return formatMessage(messages.validationTooLong, issue.params)
+    case 'invalid-type': return formatMessage(messages.validationInvalidType, issue.params)
+    case 'invalid-enum': return messages.validationInvalidEnum
+    case 'out-of-range': return messages.validationOutOfRange
+    case 'too-short': return formatMessage(messages.validationTooShort, issue.params)
+    case 'too-long': return formatMessage(messages.validationTooLong, issue.params)
     default: return formatMessage(messages.validationGeneric, { code: issue.code, ...issue.params })
   }
 }

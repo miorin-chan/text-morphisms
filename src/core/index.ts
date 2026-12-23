@@ -2,6 +2,7 @@ export { diffToPatches, type DiffToPatchesOptions } from './diff.js'
 export { applyPatches, runPipeline, validatePatches, type PatchValidationResult } from './pipeline.js'
 export { createMorphismRegistry, type MorphismRegistry } from './registry.js'
 export {
+  buildReviewInlineSpans,
   buildReviewState,
   renderReviewedText,
   setAllReviewItems,
@@ -56,6 +57,7 @@ export type {
   RefSchemaField,
   ReviewAnnotationItem,
   ReviewEditItem,
+  ReviewInlineSpan,
   ReviewPassageNote,
   ReviewProvenance,
   ReviewState,

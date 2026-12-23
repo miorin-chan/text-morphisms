@@ -1,15 +1,5 @@
 /**
  * Headless step-reversible review state machine built purely over `PipelineTrace`.
- *
- * Guarantees:
- * - Disjoint edits across steps stay independently toggleable with full provenance.
- * - Overlapping edits across steps merge by original-coordinate connected components into
- *   compound blocks carrying exact ordered step snapshots, enabling step-by-step rollback.
- * - Upstream `preselect: false` suggestions covered by a downstream active edit are marked
- *   `superseded`; overlapping non-superseded suggestions share a `conflictGroupId` so at most
- *   one can be enabled at a time.
- * - Pure span annotations (`to === undefined`) falling inside a downstream edited span attach
- *   their advisories onto that edit block; otherwise their coordinates map forward cleanly.
  */
 
 import type {
@@ -18,10 +8,10 @@ import type {
   PipelineTrace,
   ReviewAnnotationItem,
   ReviewEditItem,
+  ReviewInlineSpan,
   ReviewPassageNote,
   ReviewProvenance,
   ReviewState,
-  ReviewStepSnapshot,
   ReviewSuggestionItem,
 } from './types.js'
 
@@ -56,6 +46,8 @@ interface EditSpan {
 
 type PartitionSpan = SameSpan | EditSpan
 
+interface Delta { readonly start: number; readonly end: number; readonly delta: number }
+
 interface TrackedSuggestion {
   readonly id: string
   curStart: number
@@ -80,24 +72,29 @@ interface TrackedAnnotation {
   attached: boolean
 }
 
-function advisoriesFromMeta(meta?: PatchMeta): PatchAdvisory[] {
-  if (!meta) return []
-  const out: PatchAdvisory[] = []
-  if (meta.advisories?.length) {
-    for (const item of meta.advisories) out.push(item)
-  }
-  if (meta.message && !out.some(item => item.message === meta.message)) {
-    out.push({ severity: meta.severity ?? 'info', message: meta.message })
-  }
-  return out
-}
-
+/**
+ * Overlap predicate for half-open ranges. A zero-width point `[x, x)` overlaps `[a, b)` only
+ * when strictly inside (`a < x < b`), or when both are zero-width at the same offset `x`.
+ */
 function rangesOverlap(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
   if (aStart === aEnd && bStart === bEnd) return aStart === bStart
-  if (aStart === aEnd) return aStart > bStart && aStart < bEnd || aStart === bStart && bStart < bEnd
-  if (bStart === bEnd) return bStart > aStart && bStart < aEnd || bStart === aStart && aStart < aEnd
+  if (aStart === aEnd) return aStart > bStart && aStart < bEnd
+  if (bStart === bEnd) return bStart > aStart && bStart < aEnd
   return aStart < bEnd && bStart < aEnd
 }
+
+/** Shift a non-overlapping span `[start, end)` together across sorted active patches. */
+function shiftSpan(start: number, end: number, deltas: readonly Delta[]): readonly [number, number] {
+  let shift = 0
+  for (const p of deltas) {
+    if (start >= p.end) shift += p.delta
+    else break
+  }
+  return [start + shift, end + shift]
+}
+
+const currentTextOf = (span: PartitionSpan): string =>
+  span.kind === 'same' ? span.text : span.snapshots[span.snapshots.length - 1].text
 
 function textOfSpanAt(span: PartitionSpan, stepOrder: number): string {
   if (span.kind === 'same') return span.text
@@ -107,10 +104,6 @@ function textOfSpanAt(span: PartitionSpan, stepOrder: number): string {
     else break
   }
   return chosen
-}
-
-function currentTextOf(span: PartitionSpan): string {
-  return span.kind === 'same' ? span.text : span.snapshots[span.snapshots.length - 1].text
 }
 
 function reindexPartition(spans: PartitionSpan[]): void {
@@ -123,25 +116,23 @@ function reindexPartition(spans: PartitionSpan[]): void {
   }
 }
 
-function shiftOffset(offset: number, patches: readonly { start: number; end: number; delta: number }[]): number {
-  let result = offset
-  for (const p of patches) {
-    if (offset >= p.end) result += p.delta
-    else break
-  }
-  return result
+/** Split any `'same'` span strictly containing `offset` so `[start, end)` aligns on span boundaries. */
+function splitSameAt(spans: PartitionSpan[], offset: number): void {
+  const idx = spans.findIndex(s => s.kind === 'same' && s.curStart < offset && offset < s.curEnd)
+  if (idx < 0) return
+  const s = spans[idx] as SameSpan
+  const cut = offset - s.curStart
+  spans.splice(
+    idx,
+    1,
+    { kind: 'same', origStart: s.origStart, origEnd: s.origStart + cut, curStart: s.curStart, curEnd: offset, text: s.text.slice(0, cut) },
+    { kind: 'same', origStart: s.origStart + cut, origEnd: s.origEnd, curStart: offset, curEnd: s.curEnd, text: s.text.slice(cut) },
+  )
 }
 
 export function buildReviewState(trace: PipelineTrace): ReviewState {
-  let partition: PartitionSpan[] = trace.original.length > 0
-    ? [{
-        kind: 'same',
-        origStart: 0,
-        origEnd: trace.original.length,
-        curStart: 0,
-        curEnd: trace.original.length,
-        text: trace.original,
-      }]
+  const partition: PartitionSpan[] = trace.original.length > 0
+    ? [{ kind: 'same', origStart: 0, origEnd: trace.original.length, curStart: 0, curEnd: trace.original.length, text: trace.original }]
     : []
 
   const suggestions: TrackedSuggestion[] = []
@@ -154,299 +145,169 @@ export function buildReviewState(trace: PipelineTrace): ReviewState {
   for (let stepIdx = 0; stepIdx < trace.steps.length; stepIdx++) {
     const step = trace.steps[stepIdx]
     const stepOrder = stepIdx + 1
-
-    for (const meta of step.meta) {
-      passageNotes.push({ nodeId: step.nodeId, morphismId: step.morphismId, meta })
-    }
-
+    for (const meta of step.meta) passageNotes.push({ nodeId: step.nodeId, morphismId: step.morphismId, meta })
     if (step.status !== 'applied' && step.status !== 'unchanged') continue
 
     const activePatches = step.patches.filter(p => p.to !== undefined && p.preselect !== false)
     const unselectedPatches = step.patches.filter(p => p.to !== undefined && p.preselect === false)
     const pureAnnotations = step.patches.filter(p => p.to === undefined)
+    const deltas: Delta[] = activePatches.map(p => ({ start: p.start, end: p.end, delta: p.to!.length - (p.end - p.start) }))
+    const attachedByPatch = new Map<number, PatchAdvisory[]>()
 
-    const deltas = activePatches.map(p => ({
-      start: p.start,
-      end: p.end,
-      delta: p.to!.length - (p.end - p.start),
-    }))
-
-    // Track annotations that overlap this step's active patches so we attach them to the merged edit block.
-    const newlyAttachedByPatch = new Map<number, PatchAdvisory[]>()
-
-    // 1. Update prior suggestions against this step's active patches.
     for (const item of suggestions) {
       if (item.superseded) continue
-      const hit = activePatches.some(p => rangesOverlap(item.curStart, item.curEnd, p.start, p.end))
-      if (hit) {
+      if (activePatches.some(p => rangesOverlap(item.curStart, item.curEnd, p.start, p.end))) {
         item.superseded = true
         item.supersededByNodeId = step.nodeId
       } else {
-        item.curStart = shiftOffset(item.curStart, deltas)
-        item.curEnd = shiftOffset(item.curEnd, deltas)
+        ;[item.curStart, item.curEnd] = shiftSpan(item.curStart, item.curEnd, deltas)
       }
     }
 
-    // 2. Update prior annotations against this step's active patches.
     for (const ann of annotations) {
       if (ann.attached) continue
-      const patchIndex = activePatches.findIndex(p => rangesOverlap(ann.curStart, ann.curEnd, p.start, p.end))
-      if (patchIndex >= 0) {
+      const hit = activePatches.findIndex(p => rangesOverlap(ann.curStart, ann.curEnd, p.start, p.end))
+      if (hit >= 0) {
         ann.attached = true
-        const list = newlyAttachedByPatch.get(patchIndex) ?? []
+        const list = attachedByPatch.get(hit) ?? []
         list.push(...ann.advisories)
-        newlyAttachedByPatch.set(patchIndex, list)
+        attachedByPatch.set(hit, list)
       } else {
-        ann.curStart = shiftOffset(ann.curStart, deltas)
-        ann.curEnd = shiftOffset(ann.curEnd, deltas)
+        ;[ann.curStart, ann.curEnd] = shiftSpan(ann.curStart, ann.curEnd, deltas)
       }
     }
 
-    // 3. Apply this step's active patches into the partition (right-to-left keeps earlier curStart/curEnd intact).
+    // Apply active patches right-to-left so earlier curStart/curEnd stay valid within this step.
     for (let pi = activePatches.length - 1; pi >= 0; pi--) {
       const p = activePatches[pi]
       const replacement = p.to!
-      const attachedAdvisories = newlyAttachedByPatch.get(pi) ?? []
-      const patchAdvisories = [...advisoriesFromMeta(p.meta), ...attachedAdvisories]
+      const advisories = [...(p.meta?.advisories ?? []), ...(attachedByPatch.get(pi) ?? [])]
       const prov: ReviewProvenance = {
         nodeId: step.nodeId,
         morphismId: step.morphismId,
         ...(p.meta !== undefined ? { meta: p.meta } : {}),
       }
 
-      if (partition.length === 0) {
-        partition = [{
+      splitSameAt(partition, p.start)
+      splitSameAt(partition, p.end)
+
+      // Locate touched spans; a zero-width insertion at a boundary inserts cleanly without merging neighbors.
+      const touchedIndices: number[] = []
+      if (p.start === p.end) {
+        const insideEdit = partition.findIndex(s => s.kind === 'edit' && s.curStart < p.start && p.start < s.curEnd)
+        if (insideEdit >= 0) touchedIndices.push(insideEdit)
+      } else {
+        for (let k = 0; k < partition.length; k++) {
+          if (partition[k].curStart < p.end && p.start < partition[k].curEnd) touchedIndices.push(k)
+        }
+      }
+
+      if (!touchedIndices.length) {
+        const idx = partition.findIndex(s => s.curStart >= p.start)
+        const insertAt = idx < 0 ? partition.length : idx
+        const origOffset = insertAt < partition.length ? partition[insertAt].origStart : trace.original.length
+        partition.splice(insertAt, 0, {
           kind: 'edit',
           id: `edit-${++editSeq}`,
-          origStart: 0,
-          origEnd: 0,
-          curStart: 0,
-          curEnd: replacement.length,
+          origStart: origOffset,
+          origEnd: origOffset,
+          curStart: p.start,
+          curEnd: p.start + replacement.length,
           originalText: '',
           snapshots: [
             { stepOrder: 0, nodeId: null, morphismId: null, text: '' },
             { stepOrder, nodeId: step.nodeId, morphismId: step.morphismId, text: replacement },
           ],
           provenance: [prov],
-          advisories: patchAdvisories,
-        }]
+          advisories,
+        })
         continue
       }
 
-      // Find touched partition span indices [firstIdx .. lastIdx].
-      let firstIdx = -1
-      let lastIdx = -1
-      if (p.start === p.end) {
-        for (let k = 0; k < partition.length; k++) {
-          const s = partition[k]
-          if (p.start > s.curStart && p.start < s.curEnd) {
-            firstIdx = k
-            lastIdx = k
-            break
-          }
-          if (p.start === s.curStart && s.kind === 'same') {
-            firstIdx = k
-            lastIdx = k
-            break
-          }
-          if (p.start === s.curEnd && k === partition.length - 1) {
-            firstIdx = k
-            lastIdx = k
-            break
-          }
-        }
-        if (firstIdx < 0) {
-          // Insert cleanly between two edit blocks at boundary p.start.
-          const insertAt = partition.findIndex(s => s.curStart >= p.start)
-          const idx = insertAt < 0 ? partition.length : insertAt
-          const origOffset = idx < partition.length ? partition[idx].origStart : trace.original.length
-          const fresh: EditSpan = {
-            kind: 'edit',
-            id: `edit-${++editSeq}`,
-            origStart: origOffset,
-            origEnd: origOffset,
-            curStart: p.start,
-            curEnd: p.start + replacement.length,
-            originalText: '',
-            snapshots: [
-              { stepOrder: 0, nodeId: null, morphismId: null, text: '' },
-              { stepOrder, nodeId: step.nodeId, morphismId: step.morphismId, text: replacement },
-            ],
-            provenance: [prov],
-            advisories: patchAdvisories,
-          }
-          partition.splice(idx, 0, fresh)
-          continue
-        }
-      } else {
-        for (let k = 0; k < partition.length; k++) {
-          const s = partition[k]
-          if (s.curStart < p.end && p.start < s.curEnd) {
-            if (firstIdx < 0) firstIdx = k
-            lastIdx = k
-          }
-        }
-      }
-
-      const untouchedBefore: PartitionSpan[] = []
-      const untouchedAfter: PartitionSpan[] = []
-      const touched = partition.slice(firstIdx, lastIdx + 1)
-
-      // Split leading 'same' span if patch starts after its beginning.
-      const firstSpan = touched[0]
-      if (firstSpan.kind === 'same' && p.start > firstSpan.curStart) {
-        const cut = p.start - firstSpan.curStart
-        untouchedBefore.push({
-          kind: 'same',
-          origStart: firstSpan.origStart,
-          origEnd: firstSpan.origStart + cut,
-          curStart: firstSpan.curStart,
-          curEnd: p.start,
-          text: firstSpan.text.slice(0, cut),
-        })
-        touched[0] = {
-          kind: 'same',
-          origStart: firstSpan.origStart + cut,
-          origEnd: firstSpan.origEnd,
-          curStart: p.start,
-          curEnd: firstSpan.curEnd,
-          text: firstSpan.text.slice(cut),
-        }
-      }
-
-      // Split trailing 'same' span if patch ends before its end.
-      const lastSpan = touched[touched.length - 1]
-      if (lastSpan.kind === 'same' && p.end < lastSpan.curEnd) {
-        const cut = p.end - lastSpan.curStart
-        touched[touched.length - 1] = {
-          kind: 'same',
-          origStart: lastSpan.origStart,
-          origEnd: lastSpan.origStart + cut,
-          curStart: lastSpan.curStart,
-          curEnd: p.end,
-          text: lastSpan.text.slice(0, cut),
-        }
-        untouchedAfter.push({
-          kind: 'same',
-          origStart: lastSpan.origStart + cut,
-          origEnd: lastSpan.origEnd,
-          curStart: p.end,
-          curEnd: lastSpan.curEnd,
-          text: lastSpan.text.slice(cut),
-        })
-      }
-
-      // Build combined EditSpan preserving exact snapshots for every step that edited any touched sub-span.
+      const first = touchedIndices[0]
+      const last = touchedIndices[touchedIndices.length - 1]
+      const touched = partition.slice(first, last + 1)
       const blockCurStart = touched[0].curStart
-      const blockCurEnd = touched[touched.length - 1].curEnd
-      const blockOrigStart = touched[0].origStart
-      const blockOrigEnd = touched[touched.length - 1].origEnd
-      const blockOriginalText = touched.map(s => textOfSpanAt(s, 0)).join('')
-      const blockCurrentText = touched.map(currentTextOf).join('')
-      const relStart = p.start - blockCurStart
-      const relEnd = p.end - blockCurStart
-      const blockNextText = blockCurrentText.slice(0, relStart) + replacement + blockCurrentText.slice(relEnd)
+      const blockOriginal = touched.map(s => textOfSpanAt(s, 0)).join('')
+      const blockCurrent = touched.map(currentTextOf).join('')
+      const blockNext = blockCurrent.slice(0, p.start - blockCurStart) + replacement + blockCurrent.slice(p.end - blockCurStart)
 
-      // Collect all distinct prior step orders present in any touched EditSpan.
-      const priorStepInfo = new Map<number, { nodeId: string | null; morphismId: string | null }>()
-      const mergedProvenance: ReviewProvenance[] = []
-      const mergedAdvisories: PatchAdvisory[] = []
+      const priorSteps = new Map<number, { nodeId: string | null; morphismId: string | null }>()
+      const mergedProv: ReviewProvenance[] = []
+      const mergedAdv: PatchAdvisory[] = []
       for (const s of touched) {
-        if (s.kind === 'edit') {
-          for (const snap of s.snapshots) {
-            if (snap.stepOrder > 0 && !priorStepInfo.has(snap.stepOrder)) {
-              priorStepInfo.set(snap.stepOrder, { nodeId: snap.nodeId, morphismId: snap.morphismId })
-            }
+        if (s.kind !== 'edit') continue
+        for (const snap of s.snapshots) {
+          if (snap.stepOrder > 0 && !priorSteps.has(snap.stepOrder)) {
+            priorSteps.set(snap.stepOrder, { nodeId: snap.nodeId, morphismId: snap.morphismId })
           }
-          mergedProvenance.push(...s.provenance)
-          mergedAdvisories.push(...s.advisories)
+        }
+        mergedProv.push(...s.provenance)
+        mergedAdv.push(...s.advisories)
+      }
+      mergedProv.push(prov)
+      mergedAdv.push(...advisories)
+
+      const snapshots: SnapshotRecord[] = [{ stepOrder: 0, nodeId: null, morphismId: null, text: blockOriginal }]
+      for (const [priorOrder, info] of [...priorSteps.entries()].sort((a, b) => a[0] - b[0])) {
+        const text = touched.map(s => textOfSpanAt(s, priorOrder)).join('')
+        if (text !== snapshots[snapshots.length - 1].text) {
+          snapshots.push({ stepOrder: priorOrder, nodeId: info.nodeId, morphismId: info.morphismId, text })
         }
       }
-      mergedProvenance.push(prov)
-      mergedAdvisories.push(...patchAdvisories)
-
-      const snapshots: SnapshotRecord[] = [
-        { stepOrder: 0, nodeId: null, morphismId: null, text: blockOriginalText },
-      ]
-      const orderedPrior = [...priorStepInfo.entries()].sort((a, b) => a[0] - b[0])
-      for (const [priorOrder, info] of orderedPrior) {
-        const snapText = touched.map(s => textOfSpanAt(s, priorOrder)).join('')
-        if (snapText !== snapshots[snapshots.length - 1].text) {
-          snapshots.push({ stepOrder: priorOrder, nodeId: info.nodeId, morphismId: info.morphismId, text: snapText })
-        }
-      }
-      if (blockNextText !== snapshots[snapshots.length - 1].text) {
-        snapshots.push({ stepOrder, nodeId: step.nodeId, morphismId: step.morphismId, text: blockNextText })
-      } else if (snapshots.length === 1) {
-        snapshots.push({ stepOrder, nodeId: step.nodeId, morphismId: step.morphismId, text: blockNextText })
+      if (blockNext !== snapshots[snapshots.length - 1].text || snapshots.length === 1) {
+        snapshots.push({ stepOrder, nodeId: step.nodeId, morphismId: step.morphismId, text: blockNext })
       }
 
-      const merged: EditSpan = {
+      partition.splice(first, last - first + 1, {
         kind: 'edit',
         id: `edit-${++editSeq}`,
-        origStart: blockOrigStart,
-        origEnd: blockOrigEnd,
+        origStart: touched[0].origStart,
+        origEnd: touched[touched.length - 1].origEnd,
         curStart: blockCurStart,
-        curEnd: blockCurEnd - (p.end - p.start) + replacement.length,
-        originalText: blockOriginalText,
+        curEnd: blockCurStart + blockNext.length,
+        originalText: blockOriginal,
         snapshots,
-        provenance: mergedProvenance,
-        advisories: mergedAdvisories,
-      }
-
-      partition.splice(firstIdx, lastIdx - firstIdx + 1, ...untouchedBefore, merged, ...untouchedAfter)
+        provenance: mergedProv,
+        advisories: mergedAdv,
+      })
     }
 
     reindexPartition(partition)
 
-    // 4. Register this step's own unselected suggestions (shifted past this step's non-overlapping active patches).
     for (const p of unselectedPatches) {
+      const [curStart, curEnd] = shiftSpan(p.start, p.end, deltas)
       suggestions.push({
         id: `suggestion-${++suggestionSeq}`,
-        curStart: shiftOffset(p.start, deltas),
-        curEnd: shiftOffset(p.end, deltas),
+        curStart,
+        curEnd,
         from: step.before.slice(p.start, p.end),
         to: p.to!,
         nodeId: step.nodeId,
         morphismId: step.morphismId,
         ...(p.meta !== undefined ? { meta: p.meta } : {}),
-        advisories: advisoriesFromMeta(p.meta),
+        advisories: [...(p.meta?.advisories ?? [])],
         superseded: false,
       })
     }
 
-    // 5. Register this step's own pure span annotations.
     for (const p of pureAnnotations) {
-      const adv = advisoriesFromMeta(p.meta)
-      if (!adv.length) continue
-      const mappedStart = shiftOffset(p.start, deltas)
-      const mappedEnd = shiftOffset(p.end, deltas)
-      // If it overlaps an existing edit block in final coordinates, attach directly to that block.
+      const adv = p.meta?.advisories
+      if (!adv?.length) continue
+      const [curStart, curEnd] = shiftSpan(p.start, p.end, deltas)
       const owningEdit = partition.find(
-        (s): s is EditSpan => s.kind === 'edit' && rangesOverlap(mappedStart, mappedEnd, s.curStart, s.curEnd),
+        (s): s is EditSpan => s.kind === 'edit' && rangesOverlap(curStart, curEnd, s.curStart, s.curEnd),
       )
-      if (owningEdit) {
-        owningEdit.advisories.push(...adv)
-      } else {
-        annotations.push({
-          id: `annotation-${++annotationSeq}`,
-          curStart: mappedStart,
-          curEnd: mappedEnd,
-          nodeId: step.nodeId,
-          morphismId: step.morphismId,
-          advisories: adv,
-          attached: false,
-        })
-      }
+      if (owningEdit) owningEdit.advisories.push(...adv)
+      else annotations.push({ id: `annotation-${++annotationSeq}`, curStart, curEnd, nodeId: step.nodeId, morphismId: step.morphismId, advisories: [...adv], attached: false })
     }
   }
 
-  // Build final ReviewEditItem list.
   const edits: ReviewEditItem[] = partition
     .filter((s): s is EditSpan => s.kind === 'edit')
     .map(span => {
-      const steps: ReviewStepSnapshot[] = span.snapshots.map((snap, idx) => ({
-        stepIndex: idx,
+      const steps = span.snapshots.map((snap, stepIndex) => ({
+        stepIndex,
         nodeId: snap.nodeId,
         morphismId: snap.morphismId,
         text: snap.text,
@@ -467,19 +328,16 @@ export function buildReviewState(trace: PipelineTrace): ReviewState {
       }
     })
 
-  // Compute conflict groups among non-superseded suggestions whose coordinates overlap.
-  const liveSuggestions = suggestions.filter(s => !s.superseded)
+  // Group mutually overlapping non-superseded suggestions so at most one can be enabled at a time.
+  const live = suggestions.filter(s => !s.superseded)
   const groupById = new Map<string, string>()
   let groupSeq = 0
-  for (let i = 0; i < liveSuggestions.length; i++) {
-    const a = liveSuggestions[i]
-    for (let j = i + 1; j < liveSuggestions.length; j++) {
-      const b = liveSuggestions[j]
-      if (!rangesOverlap(a.curStart, a.curEnd, b.curStart, b.curEnd)) continue
-      const existing = groupById.get(a.id) ?? groupById.get(b.id)
-      const groupId = existing ?? `conflict-${++groupSeq}`
-      groupById.set(a.id, groupId)
-      groupById.set(b.id, groupId)
+  for (let i = 0; i < live.length; i++) {
+    for (let j = i + 1; j < live.length; j++) {
+      if (!rangesOverlap(live[i].curStart, live[i].curEnd, live[j].curStart, live[j].curEnd)) continue
+      const groupId = groupById.get(live[i].id) ?? groupById.get(live[j].id) ?? `conflict-${++groupSeq}`
+      groupById.set(live[i].id, groupId)
+      groupById.set(live[j].id, groupId)
     }
   }
 
@@ -512,96 +370,76 @@ export function buildReviewState(trace: PipelineTrace): ReviewState {
       advisories: ann.advisories,
     }))
 
-  return {
-    original: trace.original,
-    finalOutput: trace.output,
-    edits,
-    suggestions: reviewSuggestions,
-    annotations: reviewAnnotations,
-    passageNotes,
-  }
+  return { original: trace.original, finalOutput: trace.output, edits, suggestions: reviewSuggestions, annotations: reviewAnnotations, passageNotes }
 }
 
-/**
- * Toggle an edit item (between its final snapshot and original snapshot `0`)
- * or toggle a non-superseded suggestion item (respecting mutual exclusion within `conflictGroupId`).
- */
 export function toggleReviewItem(state: ReviewState, itemId: string): ReviewState {
-  const editIndex = state.edits.findIndex(item => item.id === itemId)
-  if (editIndex >= 0) {
-    const target = state.edits[editIndex]
-    const nextStep = target.activeStepIndex === 0 ? target.steps.length - 1 : 0
-    return setReviewItemStep(state, itemId, nextStep)
-  }
+  const edit = state.edits.find(item => item.id === itemId)
+  if (edit) return setReviewItemStep(state, itemId, edit.activeStepIndex === 0 ? edit.steps.length - 1 : 0)
 
-  const suggestionIndex = state.suggestions.findIndex(item => item.id === itemId)
-  if (suggestionIndex < 0) return state
-  const target = state.suggestions[suggestionIndex]
-  if (target.superseded) return state
-
+  const target = state.suggestions.find(item => item.id === itemId)
+  if (!target || target.superseded) return state
   const nextEnabled = !target.enabled
   return {
     ...state,
-    suggestions: state.suggestions.map(item => {
-      if (item.id === itemId) return { ...item, enabled: nextEnabled }
-      if (nextEnabled && target.conflictGroupId && item.conflictGroupId === target.conflictGroupId) {
-        return { ...item, enabled: false }
-      }
-      return item
-    }),
+    suggestions: state.suggestions.map(item =>
+      item.id === itemId ? { ...item, enabled: nextEnabled }
+      : nextEnabled && target.conflictGroupId && item.conflictGroupId === target.conflictGroupId
+        ? { ...item, enabled: false }
+        : item,
+    ),
   }
 }
 
-/**
- * Select a specific snapshot step on an edit item (e.g. step `1` keeps an earlier
- * deterministic acronym merge while undoing a later LLM rewrite).
- */
 export function setReviewItemStep(state: ReviewState, itemId: string, stepIndex: number): ReviewState {
-  const index = state.edits.findIndex(item => item.id === itemId)
-  if (index < 0) return state
-  const target = state.edits[index]
-  if (!Number.isInteger(stepIndex) || stepIndex < 0 || stepIndex >= target.steps.length) return state
-  if (target.activeStepIndex === stepIndex) return state
-  return {
-    ...state,
-    edits: state.edits.map((item, i) => i === index ? { ...item, activeStepIndex: stepIndex } : item),
-  }
+  const idx = state.edits.findIndex(item => item.id === itemId)
+  if (idx < 0) return state
+  const target = state.edits[idx]
+  if (!Number.isInteger(stepIndex) || stepIndex < 0 || stepIndex >= target.steps.length || target.activeStepIndex === stepIndex) return state
+  return { ...state, edits: state.edits.map((item, i) => i === idx ? { ...item, activeStepIndex: stepIndex } : item) }
 }
 
-/** Switch all edit items together to final (`true`) or original (`false`). */
 export function setAllReviewItems(state: ReviewState, acceptEdits: boolean): ReviewState {
   return {
     ...state,
-    edits: state.edits.map(item => ({
-      ...item,
-      activeStepIndex: acceptEdits ? item.steps.length - 1 : 0,
-    })),
-    suggestions: acceptEdits
-      ? state.suggestions
-      : state.suggestions.map(item => item.enabled ? { ...item, enabled: false } : item),
+    edits: state.edits.map(item => ({ ...item, activeStepIndex: acceptEdits ? item.steps.length - 1 : 0 })),
+    suggestions: acceptEdits ? state.suggestions : state.suggestions.map(item => item.enabled ? { ...item, enabled: false } : item),
   }
 }
 
-/** Render the current reviewed text purely from `state` without re-running any morphism. */
+/** Build ordered non-overlapping inline spans over `state.finalOutput` for review UIs and live overlays. */
+export function buildReviewInlineSpans(state: ReviewState): readonly ReviewInlineSpan[] {
+  const marked: ReviewInlineSpan[] = [
+    ...state.edits.map(edit => ({ kind: 'edit' as const, start: edit.start, end: edit.end, id: edit.id })),
+    ...state.suggestions
+      .filter(s => !s.superseded && s.enabled)
+      .map(s => ({ kind: 'suggestion' as const, start: s.start, end: s.end, id: s.id })),
+    ...state.annotations.map(a => ({ kind: 'annotation' as const, start: a.start, end: a.end, id: a.id })),
+  ].sort((a, b) => a.start - b.start || a.end - b.end)
+
+  const spans: ReviewInlineSpan[] = []
+  let cursor = 0
+  for (const item of marked) {
+    if (item.start < cursor) continue
+    if (item.start > cursor) spans.push({ kind: 'plain', start: cursor, end: item.start })
+    spans.push(item)
+    cursor = item.end
+  }
+  if (cursor < state.finalOutput.length) spans.push({ kind: 'plain', start: cursor, end: state.finalOutput.length })
+  return spans
+}
+
 export function renderReviewedText(state: ReviewState): string {
-  const replacements: { readonly start: number; readonly end: number; readonly text: string }[] = []
-
-  for (const edit of state.edits) {
-    const selected = edit.steps[edit.activeStepIndex].text
-    if (selected !== edit.finalText) {
-      replacements.push({ start: edit.start, end: edit.end, text: selected })
-    }
-  }
-
-  for (const suggestion of state.suggestions) {
-    if (!suggestion.superseded && suggestion.enabled) {
-      replacements.push({ start: suggestion.start, end: suggestion.end, text: suggestion.to })
-    }
-  }
+  const replacements = [
+    ...state.edits
+      .map(edit => ({ start: edit.start, end: edit.end, text: edit.steps[edit.activeStepIndex].text, finalText: edit.finalText }))
+      .filter(rep => rep.text !== rep.finalText),
+    ...state.suggestions
+      .filter(s => !s.superseded && s.enabled)
+      .map(s => ({ start: s.start, end: s.end, text: s.to })),
+  ].sort((a, b) => a.start - b.start || a.end - b.end)
 
   if (!replacements.length) return state.finalOutput
-  replacements.sort((a, b) => a.start - b.start || a.end - b.end)
-
   const parts: string[] = []
   let cursor = 0
   for (const rep of replacements) {

@@ -58,9 +58,7 @@ export interface PatchAdvisory {
 export interface PatchMeta {
   readonly source?: string
   readonly ruleKey?: string
-  readonly severity?: MetaSeverity
-  readonly message?: string
-  /** 支持在单个改写块上同时挂载多条风险警示（例如同一处同时触发否定词与数字改动） */
+  /** 统一承载单条或多条风险警示（例如同一处同时触发否定词与数字改动） */
   readonly advisories?: readonly PatchAdvisory[]
   readonly detail?: Readonly<Record<string, string | number | boolean>>
 }

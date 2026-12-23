@@ -69,7 +69,7 @@ test('SchemaConfigForm respects pure-data visibleWhen and formats localized vali
       schema: def.schema,
       value: { catalogueRef: 'default', extraAcronyms: ['DSH'], disabledAcronyms: [], preselect: true },
       resolveRefOptions: kind => kind === 'acronyms' ? [{ value: 'default', label: 'CS/AI Default' }] : [],
-      issues: [{ path: 'extraAcronyms', code: 'too-many-items', params: { maxItems: 500 } }],
+      issues: [{ path: 'extraAcronyms', code: 'too-long', params: { max: 500 } }],
       locale: 'zh',
       onChange: () => {},
     }),
@@ -77,7 +77,7 @@ test('SchemaConfigForm respects pure-data visibleWhen and formats localized vali
 
   assert.match(html, /CS\/AI Default/)
   assert.match(html, /DSH/)
-  assert.match(html, /最多允许 500 项/)
+  assert.match(html, /不能超过 500/)
 })
 
 test('RewriteReview renders compound step-by-step rollback buttons, advisories, suggestions, annotations, and custom primitives', async () => {
@@ -111,7 +111,7 @@ test('RewriteReview renders compound step-by-step rollback buttons, advisories, 
     run(text) {
       const idx = text.indexOf('绘画')
       return {
-        patches: idx >= 0 ? [{ start: idx, end: idx + 2, meta: { severity: 'warn', message: '确认是否为会话' } }] : [],
+        patches: idx >= 0 ? [{ start: idx, end: idx + 2, meta: { advisories: [{ severity: 'warn', message: '确认是否为会话' }] } }] : [],
       }
     },
   }

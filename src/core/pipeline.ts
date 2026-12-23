@@ -6,12 +6,17 @@ import type {
   MorphismResult,
   PassageMeta,
   Patch,
-  PatchMeta,
   PatchValidationError,
+  PipelineNodeSpec,
   PipelineSpec,
   PipelineTrace,
+  StepStatus,
   StepTrace,
 } from './types.js'
+
+export type PatchValidationResult =
+  | { readonly ok: true; readonly patches: readonly Patch[] }
+  | { readonly ok: false; readonly errors: readonly PatchValidationError[] }
 
 function isSurrogateSplit(text: string, index: number): boolean {
   if (index <= 0 || index >= text.length) return false
@@ -20,22 +25,11 @@ function isSurrogateSplit(text: string, index: number): boolean {
   return prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
 }
 
-function hasAnnotationMeta(meta?: PatchMeta): boolean {
-  if (!meta) return false
-  return Boolean(meta.message || meta.severity || meta.advisories?.length)
-}
-
-export type PatchValidationResult =
-  | { readonly ok: true; readonly patches: readonly Patch[] }
-  | { readonly ok: false; readonly errors: readonly PatchValidationError[] }
-
 /**
- * Validate and normalize one morphism's output patches against its input `text`:
+ * Validate and normalize one morphism's patches against its input `text`:
  * - Integer UTF-16 bounds `0 <= start <= end <= text.length`, never splitting a surrogate pair.
- * - Sorted and non-overlapping; allows zero-width insertion adjacent to `[end, ...)` but rejects
- *   duplicate zero-width insertions at the exact same offset.
- * - Strips no-op replacements (`to === slice`) without metadata, or normalizes them into pure
- *   annotation patches (omitting `to`) when they carry advisory metadata.
+ * - Sorted and non-overlapping; forbids duplicate zero-width patches at the exact same offset.
+ * - Strips no-op replacements without advisories, or converts them to pure annotations if advisories exist.
  */
 export function validatePatches(text: string, raw: readonly Patch[]): PatchValidationResult {
   if (!Array.isArray(raw)) {
@@ -54,7 +48,7 @@ export function validatePatches(text: string, raw: readonly Patch[]): PatchValid
       continue
     }
     const { start, end, to, preselect, meta } = patch
-    if (typeof start !== 'number' || typeof end !== 'number' || !Number.isInteger(start) || !Number.isInteger(end) || start > end) {
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start > end) {
       errors.push({ index: i, code: 'invalid-range', message: `invalid range [${String(start)}, ${String(end)})` })
       continue
     }
@@ -74,22 +68,13 @@ export function validatePatches(text: string, raw: readonly Patch[]): PatchValid
       errors.push({ index: i, code: 'invalid-preselect', message: 'patch.preselect must be a boolean or undefined' })
       continue
     }
-
     if (prevEnd >= 0) {
       if (start < prevEnd) {
-        errors.push({
-          index: i,
-          code: 'unsorted-or-overlapping',
-          message: `range [${start}, ${end}) overlaps or precedes previous [${prevStart}, ${prevEnd})`,
-        })
+        errors.push({ index: i, code: 'unsorted-or-overlapping', message: `range [${start}, ${end}) overlaps or precedes [${prevStart}, ${prevEnd})` })
         continue
       }
       if (start === prevEnd && start === end && prevStart === prevEnd) {
-        errors.push({
-          index: i,
-          code: 'duplicate-zero-width',
-          message: `duplicate zero-width patch at offset ${start}`,
-        })
+        errors.push({ index: i, code: 'duplicate-zero-width', message: `duplicate zero-width patch at offset ${start}` })
         continue
       }
     }
@@ -97,27 +82,12 @@ export function validatePatches(text: string, raw: readonly Patch[]): PatchValid
     prevStart = start
     prevEnd = end
 
-    if (to !== undefined && to === text.slice(start, end)) {
-      if (hasAnnotationMeta(meta)) {
-        normalized.push({ start, end, ...(meta !== undefined ? { meta } : {}) })
-      }
+    if (to === undefined || to === text.slice(start, end)) {
+      if (meta?.advisories?.length) normalized.push({ start, end, meta })
       continue
     }
 
-    if (to === undefined) {
-      if (hasAnnotationMeta(meta)) {
-        normalized.push({ start, end, ...(meta !== undefined ? { meta } : {}) })
-      }
-      continue
-    }
-
-    normalized.push({
-      start,
-      end,
-      to,
-      preselect: preselect ?? true,
-      ...(meta !== undefined ? { meta } : {}),
-    })
+    normalized.push({ start, end, to, preselect: preselect ?? true, ...(meta !== undefined ? { meta } : {}) })
   }
 
   return errors.length ? { ok: false, errors } : { ok: true, patches: normalized }
@@ -146,100 +116,88 @@ function nowMs(): number {
   return perf ? perf.now() : Date.now()
 }
 
-interface ScopedSignal {
-  readonly signal: AbortSignalLike
-  readonly timedOut: () => boolean
-  readonly dispose: () => void
+function noopStep(
+  node: PipelineNodeSpec,
+  status: StepStatus,
+  text: string,
+  startMs: number,
+  extra?: Partial<Pick<StepTrace, 'issues' | 'patchErrors' | 'error'>>,
+): StepTrace {
+  return {
+    nodeId: node.id,
+    morphismId: node.morphismId,
+    status,
+    before: text,
+    after: text,
+    patches: [],
+    meta: [],
+    durationMs: Math.max(0, nowMs() - startMs),
+    ...extra,
+  }
 }
 
-function createScopedSignal(parent?: AbortSignalLike, timeoutMs?: number): ScopedSignal {
+async function runWithAbortAndTimeout<T>(
+  work: (signal: AbortSignalLike) => T | Promise<T>,
+  parent?: AbortSignalLike,
+  timeoutMs?: number,
+): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly status: 'cancelled' | 'timeout' | 'error'; readonly message: string }> {
   let aborted = Boolean(parent?.aborted)
+  let timedOut = false
   let reason: unknown = parent?.reason
-  let didTimeout = false
   const listeners = new Set<() => void>()
-  let timer: unknown
-
-  const trigger = (nextReason: unknown, fromTimeout = false) => {
-    if (aborted) return
-    aborted = true
-    reason = nextReason
-    didTimeout = fromTimeout
-    for (const listener of [...listeners]) {
-      try { listener() } catch { /* ignore listener errors */ }
-    }
-    listeners.clear()
-  }
-
-  const onParentAbort = () => trigger(parent?.reason ?? new Error('Aborted'), false)
-  if (parent && !aborted) {
-    parent.addEventListener?.('abort', onParentAbort, { once: true })
-  }
-
-  const setTimer = (globalThis as { setTimeout?: (fn: () => void, ms: number) => unknown }).setTimeout
-  const clearTimer = (globalThis as { clearTimeout?: (id: unknown) => void }).clearTimeout
-  if (!aborted && timeoutMs !== undefined && timeoutMs > 0 && setTimer) {
-    timer = setTimer(() => trigger(new Error('Timeout'), true), timeoutMs)
-  }
-
   const signal: AbortSignalLike = {
     get aborted() { return aborted },
     get reason() { return reason },
-    addEventListener(type, listener, options) {
+    addEventListener(type, fn, opts) {
       if (type !== 'abort') return
-      if (aborted) { listener(); return }
-      const wrapped = options?.once
-        ? () => { listeners.delete(wrapped); listener() }
-        : listener
+      if (aborted) { fn(); return }
+      const wrapped = opts?.once ? () => { listeners.delete(wrapped); fn() } : fn
       listeners.add(wrapped)
     },
-    removeEventListener(type, listener) {
-      if (type !== 'abort') return
-      listeners.delete(listener)
-    },
+    removeEventListener(type, fn) { if (type === 'abort') listeners.delete(fn) },
   }
 
-  return {
-    signal,
-    timedOut: () => didTimeout,
-    dispose() {
-      if (timer !== undefined && clearTimer) clearTimer(timer)
-      parent?.removeEventListener?.('abort', onParentAbort)
-      listeners.clear()
-    },
+  let rejectRace!: (err: unknown) => void
+  const trigger = (err: unknown, isTimeout: boolean) => {
+    if (aborted) return
+    aborted = true
+    timedOut = isTimeout
+    reason = err
+    for (const fn of [...listeners]) { try { fn() } catch { /* ignore */ } }
+    listeners.clear()
+    rejectRace(err)
   }
-}
 
-async function runWithSignal<T>(
-  work: () => T | Promise<T>,
-  signal: AbortSignalLike,
-): Promise<T> {
-  if (signal.aborted) throw signal.reason ?? new Error('Aborted')
-  let onAbort: (() => void) | undefined
-  const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(signal.reason ?? new Error('Aborted'))
-    signal.addEventListener?.('abort', onAbort, { once: true })
-  })
-  const execution = Promise.resolve().then(work)
+  const onParent = () => trigger(parent?.reason ?? new Error('Aborted'), false)
+  const setTimer = (globalThis as { setTimeout?: (fn: () => void, ms: number) => unknown }).setTimeout
+  const clearTimer = (globalThis as { clearTimeout?: (id: unknown) => void }).clearTimeout
+  let timer: unknown
+
   try {
-    return await Promise.race([execution, aborted])
+    if (aborted) return { ok: false, status: 'cancelled', message: 'Aborted' }
+    const race = new Promise<never>((_, reject) => { rejectRace = reject })
+    parent?.addEventListener?.('abort', onParent, { once: true })
+    if (timeoutMs !== undefined && timeoutMs > 0 && setTimer) {
+      timer = setTimer(() => trigger(new Error('Timeout'), true), timeoutMs)
+    }
+    const value = await Promise.race([Promise.resolve().then(() => work(signal)), race])
+    return { ok: true, value }
+  } catch (error) {
+    const status = parent?.aborted ? 'cancelled' : timedOut ? 'timeout' : 'error'
+    return { ok: false, status, message: error instanceof Error ? error.message : String(error) }
   } finally {
-    if (onAbort) signal.removeEventListener?.('abort', onAbort)
+    if (timer !== undefined && clearTimer) clearTimer(timer)
+    parent?.removeEventListener?.('abort', onParent)
+    listeners.clear()
   }
 }
 
 function normalizePassageMeta(meta: readonly PassageMeta[] | undefined): readonly PassageMeta[] {
-  if (!Array.isArray(meta)) return []
-  return meta.filter(item =>
-    item && typeof item === 'object'
-    && (item.severity === 'info' || item.severity === 'warn')
-    && typeof item.message === 'string',
-  )
+  return Array.isArray(meta)
+    ? meta.filter(m => m && typeof m === 'object' && (m.severity === 'info' || m.severity === 'warn') && typeof m.message === 'string')
+    : []
 }
 
-/**
- * Execute a linear `PipelineSpec` over `original` using registered morphisms.
- * Always returns an immutable `PipelineTrace`.
- */
 export async function runPipeline(
   original: string,
   spec: PipelineSpec,
@@ -254,132 +212,66 @@ export async function runPipeline(
     const startMs = nowMs()
     if (ctx?.signal?.aborted) {
       aborted = true
-      steps.push({
-        nodeId: node.id,
-        morphismId: node.morphismId,
-        status: 'cancelled',
-        before: current,
-        after: current,
-        patches: [],
-        meta: [],
-        durationMs: 0,
-      })
+      steps.push(noopStep(node, 'cancelled', current, startMs))
       break
     }
-
     if (!node.enabled) {
-      steps.push({
-        nodeId: node.id,
-        morphismId: node.morphismId,
-        status: 'disabled',
-        before: current,
-        after: current,
-        patches: [],
-        meta: [],
-        durationMs: 0,
-      })
+      steps.push(noopStep(node, 'disabled', current, startMs))
       continue
     }
 
-    const policy = node.onError ?? 'skip'
+    const abortOnError = node.onError === 'abort'
     const def = registry.get(node.morphismId)
     if (!def) {
-      steps.push({
-        nodeId: node.id,
-        morphismId: node.morphismId,
-        status: 'missing',
-        before: current,
-        after: current,
-        patches: [],
-        meta: [],
+      steps.push(noopStep(node, 'missing', current, startMs, {
         error: { code: 'missing-morphism', message: `Morphism "${node.morphismId}" is not registered` },
-        durationMs: Math.max(0, nowMs() - startMs),
-      })
-      if (policy === 'abort') { aborted = true; break }
+      }))
+      if (abortOnError) { aborted = true; break }
       continue
     }
 
-    const configCheck = validateConfig(def.schema, node.config)
-    if (!configCheck.ok) {
-      steps.push({
-        nodeId: node.id,
-        morphismId: node.morphismId,
-        status: 'invalid-config',
-        before: current,
-        after: current,
-        patches: [],
-        meta: [],
-        issues: configCheck.issues,
+    const cfg = validateConfig(def.schema, node.config)
+    if (!cfg.ok) {
+      steps.push(noopStep(node, 'invalid-config', current, startMs, {
+        issues: cfg.issues,
         error: { code: 'invalid-config', message: `Invalid config for morphism "${node.morphismId}"` },
-        durationMs: Math.max(0, nowMs() - startMs),
-      })
-      if (policy === 'abort') { aborted = true; break }
+      }))
+      if (abortOnError) { aborted = true; break }
       continue
     }
 
-    const scoped = createScopedSignal(ctx?.signal, node.timeoutMs)
-    const stepCtx: MorphismContext = {
-      ...ctx,
-      signal: scoped.signal,
-    }
-
-    let rawResult: MorphismResult
-    try {
-      rawResult = await runWithSignal(() => def.run(current, configCheck.value, stepCtx), scoped.signal)
-    } catch (error) {
-      const durationMs = Math.max(0, nowMs() - startMs)
-      const isCancelled = Boolean(ctx?.signal?.aborted)
-      const isTimeout = !isCancelled && scoped.timedOut()
-      scoped.dispose()
-      steps.push({
-        nodeId: node.id,
-        morphismId: node.morphismId,
-        status: isCancelled ? 'cancelled' : isTimeout ? 'timeout' : 'error',
-        before: current,
-        after: current,
-        patches: [],
-        meta: [],
-        error: {
-          code: isCancelled ? 'cancelled' : isTimeout ? 'timeout' : 'execution-error',
-          message: error instanceof Error ? error.message : String(error),
-        },
-        durationMs,
-      })
-      if (isCancelled || policy === 'abort') { aborted = true; break }
+    const exec = await runWithAbortAndTimeout<MorphismResult>(
+      signal => def.run(current, cfg.value, { ...ctx, signal }),
+      ctx?.signal,
+      node.timeoutMs,
+    )
+    if (!exec.ok) {
+      steps.push(noopStep(node, exec.status, current, startMs, {
+        error: { code: exec.status === 'error' ? 'execution-error' : exec.status, message: exec.message },
+      }))
+      if (exec.status === 'cancelled' || abortOnError) { aborted = true; break }
       continue
-    } finally {
-      scoped.dispose()
     }
 
-    const checked = validatePatches(current, rawResult?.patches)
+    const checked = validatePatches(current, exec.value?.patches)
     if (!checked.ok) {
-      steps.push({
-        nodeId: node.id,
-        morphismId: node.morphismId,
-        status: 'invalid-patches',
-        before: current,
-        after: current,
-        patches: [],
-        meta: [],
+      steps.push(noopStep(node, 'invalid-patches', current, startMs, {
         patchErrors: checked.errors,
         error: { code: 'invalid-patches', message: `Morphism "${node.morphismId}" emitted invalid patches` },
-        durationMs: Math.max(0, nowMs() - startMs),
-      })
-      if (policy === 'abort') { aborted = true; break }
+      }))
+      if (abortOnError) { aborted = true; break }
       continue
     }
 
-    const meta = normalizePassageMeta(rawResult.meta)
     const after = applyPatches(current, checked.patches)
-    const changed = after !== current
     steps.push({
       nodeId: node.id,
       morphismId: node.morphismId,
-      status: changed ? 'applied' : 'unchanged',
+      status: after !== current ? 'applied' : 'unchanged',
       before: current,
       after,
       patches: checked.patches,
-      meta,
+      meta: normalizePassageMeta(exec.value.meta),
       durationMs: Math.max(0, nowMs() - startMs),
     })
     current = after

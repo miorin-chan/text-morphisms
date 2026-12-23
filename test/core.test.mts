@@ -38,16 +38,16 @@ test('validatePatches accepts valid patches, normalizes no-ops, and rejects inva
     assert.equal(applyPatches('hello world', ok.patches), '> Hello world')
   }
 
-  // No-op replacement without metadata is stripped; with metadata becomes pure annotation.
+  // No-op replacement without advisories is stripped; with advisories becomes pure annotation.
   const noop = validatePatches('alpha beta', [
     { start: 0, end: 5, to: 'alpha' },
-    { start: 6, end: 10, to: 'beta', meta: { severity: 'warn', message: 'check beta' } },
+    { start: 6, end: 10, to: 'beta', meta: { advisories: [{ severity: 'warn', message: 'check beta' }] } },
   ])
   assert.equal(noop.ok, true)
   if (noop.ok) {
     assert.equal(noop.patches.length, 1)
     assert.equal(noop.patches[0].to, undefined)
-    assert.equal(noop.patches[0].meta?.message, 'check beta')
+    assert.equal(noop.patches[0].meta?.advisories?.[0].message, 'check beta')
   }
 
   // Reject out-of-bounds, reversed range, overlap, duplicate zero-width, and surrogate split.
@@ -152,7 +152,7 @@ test('linear pipeline chains acronym merge -> LLM rewrite with multi-advisory ->
       const idx = text.indexOf('绘画')
       return {
         patches: idx >= 0
-          ? [{ start: idx, end: idx + 2, meta: { severity: 'warn', code: 'homophone', message: '确认是否为「会话」' } }]
+          ? [{ start: idx, end: idx + 2, meta: { advisories: [{ severity: 'warn', code: 'homophone', message: '确认是否为「会话」' }] } }]
           : [],
         meta: [{ severity: 'warn', code: 'general-check', message: '本次口述包含潜在高风险改动，请通读核对。' }],
       }
@@ -230,7 +230,18 @@ test('linear pipeline chains acronym merge -> LLM rewrite with multi-advisory ->
 })
 
 test('review state handles superseded suggestions, mutually exclusive conflicting suggestions, and annotation attachment', async () => {
-  const step1: MorphismDefinition<Record<string, unknown>> = {
+  const step0: MorphismDefinition<Record<string, unknown>> = {
+    id: 'step0',
+    label: 'Step 0',
+    role: 'validate',
+    execution: 'local-deterministic',
+    schema: { fields: [] },
+    defaultConfig: {},
+    run() {
+      return { patches: [{ start: 0, end: 3, meta: { advisories: [{ severity: 'warn', message: 'watch foo' }] } }] }
+    },
+  }
+  const cleanStep1: MorphismDefinition<Record<string, unknown>> = {
     id: 'step1',
     label: 'Step 1',
     role: 'rewrite',
@@ -240,12 +251,8 @@ test('review state handles superseded suggestions, mutually exclusive conflictin
     run() {
       return {
         patches: [
-          // Will be superseded by step 2's active rewrite of 'foo'
           { start: 0, end: 3, to: 'FOO', preselect: false },
-          // Will conflict with step 2's unselected suggestion on 'bar'
           { start: 4, end: 7, to: 'BAR1', preselect: false },
-          // Pure annotation on 'foo' that should attach onto step 2's edit block
-          { start: 0, end: 3, meta: { severity: 'warn', message: 'watch foo' } },
         ],
       }
     },
@@ -262,31 +269,6 @@ test('review state handles superseded suggestions, mutually exclusive conflictin
         patches: [
           { start: 0, end: 3, to: 'Foo!', preselect: true },
           { start: 4, end: 7, to: 'BAR2', preselect: false },
-        ],
-      }
-    },
-  }
-
-  // Note: step1 emits both [0,3) suggestion and [0,3) annotation? Those overlap in single step!
-  // Let's keep step1 valid by separating annotation into step0 (valid unary step) before step1 and step2!
-  const step0: MorphismDefinition<Record<string, unknown>> = {
-    id: 'step0',
-    label: 'Step 0',
-    role: 'validate',
-    execution: 'local-deterministic',
-    schema: { fields: [] },
-    defaultConfig: {},
-    run() {
-      return { patches: [{ start: 0, end: 3, meta: { severity: 'warn', message: 'watch foo' } }] }
-    },
-  }
-  const cleanStep1: MorphismDefinition<Record<string, unknown>> = {
-    ...step1,
-    run() {
-      return {
-        patches: [
-          { start: 0, end: 3, to: 'FOO', preselect: false },
-          { start: 4, end: 7, to: 'BAR1', preselect: false },
         ],
       }
     },
@@ -447,7 +429,7 @@ test('dynamic schema validates all field types, pure-data visibility, and pipeli
   const valid = validateConfig(schema, { enabled: true, count: 5, mode: 'fast', tags: ['a', 'bb'], model: 'm1' })
   assert.equal(valid.ok, true)
 
-  // Invalid cases emit structured error codes.
+  // Invalid cases emit consolidated structured error codes.
   const invalid = validateConfig(schema, {
     enabled: 'yes',
     count: 1.5,
@@ -459,11 +441,9 @@ test('dynamic schema validates all field types, pure-data visibility, and pipeli
   if (!invalid.ok) {
     const codes = new Set(invalid.issues.map(i => i.code))
     assert.ok(codes.has('unknown-field'))
-    assert.ok(codes.has('expected-boolean'))
-    assert.ok(codes.has('expected-integer'))
-    assert.ok(codes.has('invalid-enum-value'))
-    assert.ok(codes.has('too-many-items'))
-    assert.ok(codes.has('item-too-long'))
+    assert.ok(codes.has('invalid-type'))
+    assert.ok(codes.has('invalid-enum'))
+    assert.ok(codes.has('too-long'))
   }
 
   // Pipeline spec validation rejects duplicate node IDs, wrong version, bad timeout, bad JSON.
@@ -479,10 +459,69 @@ test('dynamic schema validates all field types, pure-data visibility, and pipeli
     const codes = new Set(badSpec.issues.map(i => i.code))
     assert.ok(codes.has('invalid-version'))
     assert.ok(codes.has('duplicate-node-id'))
-    assert.ok(codes.has('invalid-timeout'))
-    assert.ok(codes.has('invalid-error-policy'))
+    assert.ok(codes.has('out-of-range'))
+    assert.ok(codes.has('invalid-enum'))
   }
   const badJson = parsePipelineSpec('{not json')
   assert.equal(badJson.ok, false)
   if (!badJson.ok) assert.equal(badJson.issues[0].code, 'invalid-json')
+})
+
+test('zero-width boundary insertions shift adjacent suggestions without superseding or swallowing them', async () => {
+  const suggest: MorphismDefinition<Record<string, unknown>> = {
+    id: 'suggest',
+    label: 'Suggest',
+    role: 'rewrite',
+    execution: 'local-deterministic',
+    schema: { fields: [] },
+    defaultConfig: {},
+    run: () => ({
+      patches: [
+        { start: 0, end: 3, to: 'FOO', preselect: false },
+        { start: 4, end: 7, to: 'BAR', preselect: false },
+      ],
+    }),
+  }
+  // Insert suffix right after [0, 3) at offset 3 AND prefix right before [4, 7) at offset 4.
+  const insertBoundaries: MorphismDefinition<Record<string, unknown>> = {
+    id: 'insert',
+    label: 'Insert',
+    role: 'rewrite',
+    execution: 'local-deterministic',
+    schema: { fields: [] },
+    defaultConfig: {},
+    run: () => ({
+      patches: [
+        { start: 3, end: 3, to: '!' },
+        { start: 4, end: 4, to: '>>' },
+      ],
+    }),
+  }
+
+  const registry = createMorphismRegistry([suggest, insertBoundaries])
+  const trace = await runPipeline(
+    'foo bar',
+    {
+      version: 1,
+      nodes: [
+        { id: 's1', morphismId: 'suggest', enabled: true, config: {} },
+        { id: 's2', morphismId: 'insert', enabled: true, config: {} },
+      ],
+    },
+    registry,
+  )
+
+  assert.equal(trace.output, 'foo! >>bar')
+  const review = buildReviewState(trace)
+  const fooSug = review.suggestions.find(s => s.to === 'FOO')!
+  const barSug = review.suggestions.find(s => s.to === 'BAR')!
+
+  // Neither suggestion was superseded, and coordinates match exact 'foo' and 'bar' in 'foo! >>bar'!
+  assert.equal(fooSug.superseded, false)
+  assert.equal(barSug.superseded, false)
+  assert.equal(trace.output.slice(fooSug.start, fooSug.end), 'foo')
+  assert.equal(trace.output.slice(barSug.start, barSug.end), 'bar')
+
+  const bothEnabled = toggleReviewItem(toggleReviewItem(review, fooSug.id), barSug.id)
+  assert.equal(renderReviewedText(bothEnabled), 'FOO! >>BAR')
 })
