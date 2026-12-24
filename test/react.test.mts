@@ -25,7 +25,7 @@ import {
   RewriteReview,
   SchemaConfigForm,
   type MorphismsPrimitives,
-  type PrimitiveButtonProps,
+  type PrimitiveActionMenuProps,
   type PrimitiveSwitchProps,
 } from '../dist/react/index.js'
 
@@ -85,16 +85,20 @@ test('adding a third pass reuses the menu, config form, reorder controls, JSON r
     assert.equal(renderReviewedText(setAllReviewItems(state, false)), input)
   }
   await replay()
-  const moves: PrimitiveButtonProps[] = []
+  const menus: PrimitiveActionMenuProps[] = []
   const full = renderToStaticMarkup(React.createElement(MorphismsPrimitivesProvider, {
-    primitives: { Button: props => { if (props['aria-label'] === 'Monter') moves.push(props); return null } },
+    primitives: { ActionMenu: props => { menus.push(props); return null } },
   }, React.createElement(PipelineEditor, {
     spec, registry, onChange: next => { spec = next }, messages: { moveUp: 'Monter' },
   })))
   assert.doesNotMatch(full, /tm-pipeline-add/)
   assert.match(full, /Espacement/)
-  assert.equal(moves.length, 3)
-  moves[2].onClick!()
+  assert.deepEqual(menus.map(menu => menu.actions.map(action => [action.label, Boolean(action.disabled)])), [
+    [['Monter', true], ['Move down', false], ['Remove', false]],
+    [['Monter', false], ['Move down', false], ['Remove', false]],
+    [['Monter', false], ['Move down', true], ['Remove', false]],
+  ])
+  menus[2].onSelect('up')
   assert.deepEqual(spec.nodes.map(n => n.id), ['spaced-acronyms', 'new', 'model'])
   await replay()
   assert.deepEqual(seen, ['请查 API 和 GitHub文档第2页。', '请查 API 和 GitHub 文档第2 页。'])
@@ -170,14 +174,10 @@ test('PipelineEditor renders ordered track, badges, and read-only placeholder fo
       { id: 'model', morphismId: 'model', enabled: true, config: {} },
     ],
   }
-  const selectCaptures: { onChange(val: string): void }[] = []
-  const buttonCaptures: PrimitiveButtonProps[] = []
-  const addHtml = renderToStaticMarkup(
+  const menus: PrimitiveActionMenuProps[] = []
+  renderToStaticMarkup(
     React.createElement(MorphismsPrimitivesProvider, {
-      primitives: {
-        Select: props => { selectCaptures.push(props); return null },
-        Button: props => { buttonCaptures.push(props); return null },
-      },
+      primitives: { ActionMenu: props => { menus.push(props); return null } },
     }, React.createElement(PipelineEditor, {
       spec: updated,
       registry: addRegistry,
@@ -185,11 +185,10 @@ test('PipelineEditor renders ordered track, badges, and read-only placeholder fo
       onChange: next => { updated = next },
     })),
   )
-  assert.ok(addHtml !== undefined)
-  assert.equal(selectCaptures.length, 1)
-  // Trigger selection + add via stateful render is covered by direct component test with React hooks in test runner;
-  // assert add option is offered right alongside existing nodes.
-  assert.ok(buttonCaptures.some(b => b.children === 'Add pass'))
+  const add = menus.find(menu => menu.kind === 'add')
+  assert.equal(add?.label, 'Add pass')
+  add.onSelect('sentence-chunks')
+  assert.deepEqual(updated.nodes.map(node => node.morphismId), ['spaced-acronyms', 'sentence-chunks', 'model'])
 })
 
 test('SchemaConfigForm respects pure-data visibleWhen and formats localized validation errors', () => {

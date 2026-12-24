@@ -24,8 +24,12 @@ export interface PrimitiveSwitchProps {
 export interface PrimitiveInputProps {
   readonly value: string
   readonly onChange: (value: string) => void
+  /** Called when editing ends: the input loses focus or the user presses Enter. */
+  readonly onCommit?: () => void
   readonly placeholder?: string
   readonly type?: 'text' | 'number'
+  readonly min?: number
+  readonly max?: number
   readonly disabled?: boolean
   readonly id?: string
   readonly 'aria-label'?: string
@@ -46,6 +50,22 @@ export interface PrimitiveSelectProps {
   readonly 'aria-label'?: string
 }
 
+export interface PrimitiveAction {
+  readonly id: string
+  readonly label: string
+  readonly disabled?: boolean
+  readonly danger?: boolean
+}
+
+/** A menu whose choices run at once, unlike `Select`, which holds a value. */
+export interface PrimitiveActionMenuProps {
+  /** `add` shows its label on the trigger. `more` is a compact trigger that only assistive technology names. */
+  readonly kind: 'add' | 'more'
+  readonly label: string
+  readonly actions: readonly PrimitiveAction[]
+  readonly onSelect: (id: string) => void
+}
+
 export interface PrimitiveBadgeProps {
   readonly children: React.ReactNode
   readonly tone?: 'neutral' | 'accent' | 'warn' | 'muted'
@@ -56,6 +76,7 @@ export interface MorphismsPrimitives {
   readonly Switch: React.ComponentType<PrimitiveSwitchProps>
   readonly Input: React.ComponentType<PrimitiveInputProps>
   readonly Select: React.ComponentType<PrimitiveSelectProps>
+  readonly ActionMenu: React.ComponentType<PrimitiveActionMenuProps>
   readonly Badge: React.ComponentType<PrimitiveBadgeProps>
 }
 
@@ -95,7 +116,9 @@ function DefaultSwitch({ checked, onChange, label, disabled, id }: PrimitiveSwit
   )
 }
 
-function DefaultInput({ value, onChange, placeholder, type = 'text', disabled, id, 'aria-label': ariaLabel }: PrimitiveInputProps) {
+function DefaultInput({
+  value, onChange, onCommit, placeholder, type = 'text', min, max, disabled, id, 'aria-label': ariaLabel,
+}: PrimitiveInputProps) {
   return (
     <input
       id={id}
@@ -103,9 +126,15 @@ function DefaultInput({ value, onChange, placeholder, type = 'text', disabled, i
       className="tm-input"
       value={value}
       placeholder={placeholder}
+      min={min}
+      max={max}
       disabled={disabled}
       aria-label={ariaLabel}
       onChange={event => onChange(event.target.value)}
+      onBlur={onCommit}
+      onKeyDown={event => {
+        if (event.key === 'Enter' && !event.nativeEvent.isComposing) onCommit?.()
+      }}
     />
   )
 }
@@ -128,6 +157,22 @@ function DefaultSelect({ value, onChange, options, placeholder, disabled, id, 'a
   )
 }
 
+function DefaultActionMenu({ kind, label, actions, onSelect }: PrimitiveActionMenuProps) {
+  return (
+    <select
+      className={`tm-action-menu tm-action-menu--${kind}`}
+      value=""
+      aria-label={label}
+      onChange={event => onSelect(event.target.value)}
+    >
+      <option value="" disabled hidden>{kind === 'add' ? label : '⋯'}</option>
+      {actions.map(action => (
+        <option key={action.id} value={action.id} disabled={action.disabled}>{action.label}</option>
+      ))}
+    </select>
+  )
+}
+
 function DefaultBadge({ children, tone = 'neutral' }: PrimitiveBadgeProps) {
   return <span className={`tm-badge tm-badge--${tone}`}>{children}</span>
 }
@@ -137,6 +182,7 @@ export const DEFAULT_MORPHISMS_PRIMITIVES: MorphismsPrimitives = {
   Switch: DefaultSwitch,
   Input: DefaultInput,
   Select: DefaultSelect,
+  ActionMenu: DefaultActionMenu,
   Badge: DefaultBadge,
 }
 
@@ -166,12 +212,18 @@ export const MORPHISMS_DEFAULT_CSS = `
 .tm-pipeline-track{display:flex;flex-direction:column;gap:8px;list-style:none;margin:0;padding:0}
 .tm-node-card{border:1px solid currentColor;border-color:color-mix(in srgb,currentColor 18%,transparent);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
 .tm-node-card[data-enabled="false"]{opacity:.65}
-.tm-node-header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.tm-node-header{display:flex;align-items:flex-start;gap:8px}
+.tm-node-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
 .tm-node-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600}
-.tm-node-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tm-node-toggle{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.tm-node-chevron{flex:none}
+.tm-node-toggle[aria-expanded="true"] .tm-node-chevron{transform:rotate(90deg)}
+.tm-node-actions{display:flex;align-items:center;gap:6px;flex:none}
 .tm-schema-form{display:flex;flex-direction:column;gap:10px;padding-top:8px;border-top:1px solid color-mix(in srgb,currentColor 12%,transparent)}
-.tm-field{display:flex;flex-direction:column;gap:4px}
-.tm-field-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.tm-field{display:flex;align-items:center;justify-content:space-between;gap:8px 12px}
+.tm-field[data-field-type="stringList"]{flex-direction:column;align-items:stretch}
+.tm-field-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
+.tm-field-control{flex:none;max-width:100%}
 .tm-field-error{color:#c92a2a;font-size:12px}
 .tm-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:500;border:1px solid color-mix(in srgb,currentColor 20%,transparent)}
 .tm-badge--warn{color:#b45309;border-color:currentColor}

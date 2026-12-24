@@ -17,6 +17,20 @@ export function isFieldVisible(field: SchemaField, config: Readonly<Record<strin
   return true
 }
 
+/**
+ * Turn typed text into a value the field accepts: whole when required and within its bounds.
+ * Returns undefined for text that is not a number, so callers keep the previous value.
+ */
+export function parseNumberInput(
+  field: Pick<Extract<SchemaField, { readonly type: 'number' }>, 'min' | 'max' | 'integer'>,
+  raw: string,
+): number | undefined {
+  const parsed = raw.trim() === '' ? Number.NaN : Number(raw)
+  if (!Number.isFinite(parsed)) return undefined
+  const { min = Number.NEGATIVE_INFINITY, max = Number.POSITIVE_INFINITY, integer } = field
+  return Math.min(max, Math.max(min, integer ? Math.round(parsed) : parsed))
+}
+
 export function defaultConfigForSchema(schema: ConfigSchema): Record<string, unknown> {
   const result: Record<string, unknown> = {}
   for (const field of schema.fields) {

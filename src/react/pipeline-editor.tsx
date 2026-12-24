@@ -45,15 +45,12 @@ export function PipelineEditor({
   messages: overrides,
   className,
 }: PipelineEditorProps) {
-  const { Badge, Button, Select, Switch } = useMorphismsPrimitives()
+  const { ActionMenu, Badge, Switch } = useMorphismsPrimitives()
   const messages = React.useMemo(() => resolveMessages(locale, overrides), [locale, overrides])
   const [collapsedIds, setCollapsedIds] = React.useState<ReadonlySet<string>>(() => new Set())
-  const [selectedToAdd, setSelectedToAdd] = React.useState('')
+  const baseId = React.useId()
 
   const definitions = registry.list().filter(inspectInstances(spec, registry).canAdd)
-  const selected = definitions.find(def => def.id === selectedToAdd)
-  // A controlled spec or registry can change while the user is choosing a step.
-  if (selectedToAdd && !selected) setSelectedToAdd('')
 
   const updateNodes = (nodes: readonly PipelineNodeSpec[]) => {
     onChange({ version: 1, nodes })
@@ -86,28 +83,29 @@ export function PipelineEditor({
     })
   }
 
-  const addNode = () => {
-    if (!selected) return
-    const id = nextNodeId(spec.nodes, selected.id)
+  const addNode = (morphismId: string) => {
+    // A controlled spec or registry can change while the menu is open.
+    const def = definitions.find(item => item.id === morphismId)
+    if (!def) return
+    const id = nextNodeId(spec.nodes, def.id)
     const node: PipelineNodeSpec = {
       id,
-      morphismId: selected.id,
+      morphismId: def.id,
       enabled: true,
-      config: { ...defaultConfigForSchema(selected.schema), ...selected.defaultConfig },
+      config: { ...defaultConfigForSchema(def.schema), ...def.defaultConfig },
     }
     clearCollapsed(id)
-    if (selected.role === 'segment') {
-      const modelIdx = spec.nodes.findIndex(item => registry.get(item.morphismId)?.execution === 'model')
-      if (modelIdx >= 0) {
-        const next = [...spec.nodes]
-        next.splice(modelIdx, 0, node)
-        updateNodes(next)
-        setSelectedToAdd('')
-        return
-      }
-    }
-    updateNodes([...spec.nodes, node])
-    setSelectedToAdd('')
+    const modelIndex = def.role === 'segment'
+      ? spec.nodes.findIndex(item => registry.get(item.morphismId)?.execution === 'model')
+      : -1
+    const at = modelIndex < 0 ? spec.nodes.length : modelIndex
+    updateNodes([...spec.nodes.slice(0, at), node, ...spec.nodes.slice(at)])
+  }
+
+  const runAction = (index: number, action: string) => {
+    if (action === 'up') moveNode(index, -1)
+    else if (action === 'down') moveNode(index, 1)
+    else if (action === 'remove') updateNodes(spec.nodes.filter((_, i) => i !== index))
   }
 
   return (
@@ -123,6 +121,8 @@ export function PipelineEditor({
             const canConfigure = hasConfig && node.enabled
             const expanded = canConfigure && !collapsedIds.has(node.id)
             const validation = def ? validateConfig(def.schema, node.config) : undefined
+            const label = def?.label ?? node.morphismId
+            const formId = `${baseId}-${node.id}`
 
             return (
               <li
@@ -134,23 +134,53 @@ export function PipelineEditor({
                 data-missing={String(missing)}
               >
                 <div className="tm-node-header">
-                  <div className="tm-node-title">
-                    <span className="tm-node-order">{index + 1}</span>
-                    <span>{def ? def.label : `${messages.missingMorphismTitle}: ${node.morphismId}`}</span>
-                    {def ? (
-                      <>
-                        <Badge tone={def.execution === 'model' ? 'warn' : 'accent'}>
-                          {executionLabel(def.execution, messages)}
-                        </Badge>
-                        <Badge tone="neutral">{roleLabel(def.role, messages)}</Badge>
-                      </>
-                    ) : (
-                      <Badge tone="warn">{messages.missingMorphismTitle}</Badge>
-                    )}
+                  <span className="tm-node-order">{index + 1}</span>
+                  <div className="tm-node-copy">
+                    <div className="tm-node-title">
+                      {canConfigure ? (
+                        <button
+                          type="button"
+                          className="tm-node-toggle"
+                          aria-expanded={expanded}
+                          aria-controls={expanded ? formId : undefined}
+                          onClick={() => toggleExpand(node.id)}
+                        >
+                          <span>{label}</span>
+                          <svg className="tm-node-chevron" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                            <path d="M4.5 3 7.5 6l-3 3" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        </button>
+                      ) : (
+                        <span>{def ? label : `${messages.missingMorphismTitle}: ${label}`}</span>
+                      )}
+                      {def ? (
+                        <>
+                          <Badge tone={def.execution === 'model' ? 'warn' : 'accent'}>
+                            {executionLabel(def.execution, messages)}
+                          </Badge>
+                          <Badge tone="neutral">{roleLabel(def.role, messages)}</Badge>
+                        </>
+                      ) : (
+                        <Badge tone="warn">{messages.missingMorphismTitle}</Badge>
+                      )}
+                    </div>
+                    {def?.description && <small className="tm-node-desc">{def.description}</small>}
                   </div>
                   <div className="tm-node-actions">
+                    {!readOnly && (
+                      <ActionMenu
+                        kind="more"
+                        label={`${messages.moreActions}: ${label}`}
+                        actions={[
+                          { id: 'up', label: messages.moveUp, disabled: index === 0 },
+                          { id: 'down', label: messages.moveDown, disabled: index === spec.nodes.length - 1 },
+                          { id: 'remove', label: messages.remove, danger: true },
+                        ]}
+                        onSelect={action => runAction(index, action)}
+                      />
+                    )}
                     <Switch
-                      label={`${messages.enabled}: ${def?.label ?? node.morphismId}`}
+                      label={`${messages.enabled}: ${label}`}
                       checked={node.enabled}
                       disabled={readOnly}
                       onChange={enabled => {
@@ -158,47 +188,8 @@ export function PipelineEditor({
                         updateNodes(spec.nodes.map((item, i) => i === index ? { ...item, enabled } : item))
                       }}
                     />
-                    {!readOnly && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={index === 0}
-                          aria-label={messages.moveUp}
-                          onClick={() => moveNode(index, -1)}
-                        >
-                          ↑
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={index === spec.nodes.length - 1}
-                          aria-label={messages.moveDown}
-                          onClick={() => moveNode(index, 1)}
-                        >
-                          ↓
-                        </Button>
-                      </>
-                    )}
-                    {canConfigure && (
-                      <Button size="sm" variant="secondary" onClick={() => toggleExpand(node.id)}>
-                        {expanded ? messages.hideConfig : messages.configure}
-                      </Button>
-                    )}
-                    {!readOnly && (
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        aria-label={`${messages.remove}: ${def?.label ?? node.morphismId}`}
-                        onClick={() => updateNodes(spec.nodes.filter((_, i) => i !== index))}
-                      >
-                        {messages.remove}
-                      </Button>
-                    )}
                   </div>
                 </div>
-
-                {def?.description && <small className="tm-node-desc">{def.description}</small>}
 
                 {missing && (
                   <div className="tm-node-missing" role="status">
@@ -208,18 +199,20 @@ export function PipelineEditor({
                 )}
 
                 {def && expanded && (
-                  <SchemaConfigForm
-                    schema={def.schema}
-                    value={node.config}
-                    issues={validation && !validation.ok ? validation.issues : []}
-                    resolveRefOptions={resolveRefOptions}
-                    disabled={readOnly}
-                    locale={locale}
-                    messages={overrides}
-                    onChange={config =>
-                      updateNodes(spec.nodes.map((item, i) => i === index ? { ...item, config } : item))
-                    }
-                  />
+                  <div id={formId} className="tm-node-config">
+                    <SchemaConfigForm
+                      schema={def.schema}
+                      value={node.config}
+                      issues={validation && !validation.ok ? validation.issues : []}
+                      resolveRefOptions={resolveRefOptions}
+                      disabled={readOnly}
+                      locale={locale}
+                      messages={overrides}
+                      onChange={config =>
+                        updateNodes(spec.nodes.map((item, i) => i === index ? { ...item, config } : item))
+                      }
+                    />
+                  </div>
                 )}
               </li>
             )
@@ -229,16 +222,12 @@ export function PipelineEditor({
 
       {!readOnly && definitions.length > 0 && (
         <div className="tm-pipeline-add">
-          <Select
-            aria-label={messages.addMorphism}
-            value={selected?.id ?? ''}
-            placeholder={messages.selectMorphismPlaceholder}
-            options={definitions.map(def => ({ value: def.id, label: def.label }))}
-            onChange={setSelectedToAdd}
+          <ActionMenu
+            kind="add"
+            label={messages.addMorphism}
+            actions={definitions.map(def => ({ id: def.id, label: def.label }))}
+            onSelect={addNode}
           />
-          <Button size="sm" variant="primary" disabled={!selected} onClick={addNode}>
-            {messages.addMorphism}
-          </Button>
         </div>
       )}
     </div>

@@ -1,8 +1,8 @@
 import * as React from 'react'
-import { isFieldVisible } from '../core/schema.js'
+import { isFieldVisible, parseNumberInput } from '../core/schema.js'
 import type { ConfigSchema, SchemaField, ValidationIssue } from '../core/types.js'
 import { formatValidationIssue, resolveMessages, type MorphismsLocale, type MorphismsMessages } from './messages.js'
-import { useMorphismsPrimitives, type PrimitiveSelectOption } from './primitives.js'
+import { useMorphismsPrimitives, type PrimitiveInputProps, type PrimitiveSelectOption } from './primitives.js'
 
 export interface SchemaConfigFormProps {
   readonly schema: ConfigSchema
@@ -13,6 +13,29 @@ export interface SchemaConfigFormProps {
   readonly disabled?: boolean
   readonly locale?: MorphismsLocale
   readonly messages?: Partial<MorphismsMessages>
+}
+
+/**
+ * An input that keeps typed text to itself until editing ends.
+ * Hosts often save on every change, so a half-typed value must not leave the field.
+ */
+function DraftInput({ value, onCommit, ...rest }: Omit<PrimitiveInputProps, 'onChange' | 'onCommit'> & {
+  readonly onCommit: (raw: string) => void
+}) {
+  const { Input } = useMorphismsPrimitives()
+  const [draft, setDraft] = React.useState<string>()
+  return (
+    <Input
+      {...rest}
+      value={draft ?? value}
+      onChange={setDraft}
+      onCommit={() => {
+        if (draft === undefined) return
+        setDraft(undefined)
+        if (draft !== value) onCommit(draft)
+      }}
+    />
+  )
 }
 
 function StringListEditor({
@@ -84,7 +107,7 @@ export function SchemaConfigForm({
   locale = 'en',
   messages: overrides,
 }: SchemaConfigFormProps) {
-  const { Input, Select, Switch } = useMorphismsPrimitives()
+  const { Select, Switch } = useMorphismsPrimitives()
   const messages = React.useMemo(() => resolveMessages(locale, overrides), [locale, overrides])
   const baseId = React.useId()
 
@@ -104,9 +127,17 @@ export function SchemaConfigForm({
 
         return (
           <div key={field.key} className="tm-field" data-field-key={field.key} data-field-type={field.type}>
-            {field.type === 'boolean' ? (
-              <div className="tm-field-row">
-                <label htmlFor={fieldId}>{field.label}</label>
+            <div className="tm-field-copy">
+              <label htmlFor={fieldId}>{field.label}</label>
+              {field.description && <small className="tm-field-desc">{field.description}</small>}
+              {fieldIssues.map((issue, idx) => (
+                <div key={`${issue.code}-${idx}`} className="tm-field-error" role="alert">
+                  {formatValidationIssue(issue, messages)}
+                </div>
+              ))}
+            </div>
+            <div className="tm-field-control">
+              {field.type === 'boolean' && (
                 <Switch
                   id={fieldId}
                   label={field.label}
@@ -114,85 +145,77 @@ export function SchemaConfigForm({
                   disabled={disabled}
                   onChange={checked => setField(field.key, checked)}
                 />
-              </div>
-            ) : (
-              <>
-                <label htmlFor={fieldId}>{field.label}</label>
-                {field.type === 'number' && (
-                  <Input
-                    id={fieldId}
-                    type="number"
-                    aria-label={field.label}
-                    disabled={disabled}
-                    value={typeof current === 'number' ? String(current) : String(field.default)}
-                    onChange={raw => {
-                      const parsed = Number(raw)
-                      setField(field.key, raw === '' ? field.default : Number.isNaN(parsed) ? raw : parsed)
-                    }}
-                  />
-                )}
-                {field.type === 'string' && (
-                  <Input
-                    id={fieldId}
-                    type="text"
-                    aria-label={field.label}
-                    disabled={disabled}
-                    placeholder={field.placeholder}
-                    value={typeof current === 'string' ? current : field.default}
-                    onChange={raw => setField(field.key, raw)}
-                  />
-                )}
-                {field.type === 'enum' && (
+              )}
+              {field.type === 'number' && (
+                <DraftInput
+                  id={fieldId}
+                  type="number"
+                  aria-label={field.label}
+                  disabled={disabled}
+                  min={field.min}
+                  max={field.max}
+                  value={String(typeof current === 'number' ? current : field.default)}
+                  onCommit={raw => {
+                    const next = parseNumberInput(field, raw)
+                    if (next !== undefined && next !== current) setField(field.key, next)
+                  }}
+                />
+              )}
+              {field.type === 'string' && (
+                <DraftInput
+                  id={fieldId}
+                  type="text"
+                  aria-label={field.label}
+                  disabled={disabled}
+                  placeholder={field.placeholder}
+                  value={typeof current === 'string' ? current : field.default}
+                  onCommit={raw => setField(field.key, raw)}
+                />
+              )}
+              {field.type === 'enum' && (
+                <Select
+                  id={fieldId}
+                  aria-label={field.label}
+                  disabled={disabled}
+                  value={typeof current === 'string' ? current : field.default}
+                  options={field.options}
+                  onChange={next => setField(field.key, next)}
+                />
+              )}
+              {field.type === 'stringList' && (
+                <StringListEditor
+                  field={field}
+                  items={Array.isArray(current) ? current.filter((x): x is string => typeof x === 'string') : field.default}
+                  disabled={disabled}
+                  messages={messages}
+                  onChange={next => setField(field.key, next)}
+                />
+              )}
+              {field.type === 'ref' && (() => {
+                const options = resolveRefOptions?.(field.refKind) ?? []
+                const strVal = typeof current === 'string' ? current : (field.default ?? '')
+                return options.length > 0 ? (
                   <Select
                     id={fieldId}
                     aria-label={field.label}
                     disabled={disabled}
-                    value={typeof current === 'string' ? current : field.default}
-                    options={field.options}
-                    onChange={next => setField(field.key, next)}
+                    value={strVal}
+                    options={options}
+                    placeholder={messages.selectPlaceholder}
+                    onChange={next => setField(field.key, next || undefined)}
                   />
-                )}
-                {field.type === 'stringList' && (
-                  <StringListEditor
-                    field={field}
-                    items={Array.isArray(current) ? current.filter((x): x is string => typeof x === 'string') : field.default}
+                ) : (
+                  <DraftInput
+                    id={fieldId}
+                    aria-label={field.label}
                     disabled={disabled}
-                    messages={messages}
-                    onChange={next => setField(field.key, next)}
+                    value={strVal}
+                    placeholder={field.refKind}
+                    onCommit={next => setField(field.key, next || undefined)}
                   />
-                )}
-                {field.type === 'ref' && (() => {
-                  const options = resolveRefOptions?.(field.refKind) ?? []
-                  const strVal = typeof current === 'string' ? current : (field.default ?? '')
-                  return options.length > 0 ? (
-                    <Select
-                      id={fieldId}
-                      aria-label={field.label}
-                      disabled={disabled}
-                      value={strVal}
-                      options={options}
-                      placeholder={messages.selectPlaceholder}
-                      onChange={next => setField(field.key, next || undefined)}
-                    />
-                  ) : (
-                    <Input
-                      id={fieldId}
-                      aria-label={field.label}
-                      disabled={disabled}
-                      value={strVal}
-                      placeholder={field.refKind}
-                      onChange={next => setField(field.key, next || undefined)}
-                    />
-                  )
-                })()}
-              </>
-            )}
-            {field.description && <small className="tm-field-desc">{field.description}</small>}
-            {fieldIssues.map((issue, idx) => (
-              <div key={`${issue.code}-${idx}`} className="tm-field-error" role="alert">
-                {formatValidationIssue(issue, messages)}
-              </div>
-            ))}
+                )
+              })()}
+            </div>
           </div>
         )
       })}

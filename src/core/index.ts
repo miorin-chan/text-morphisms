@@ -20,6 +20,7 @@ export {
 export {
   defaultConfigForSchema,
   isFieldVisible,
+  parseNumberInput,
   parsePipelineSpec,
   serializePipelineSpec,
   validateConfig,

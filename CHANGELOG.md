@@ -4,6 +4,10 @@ All notable changes to `@miorin/text-morphisms` are documented in this file.
 
 ## Unreleased
 
+- Move reorder and remove in `PipelineEditor` into a per-step menu, and add a step with a single choice.
+  Hosts can supply both menus through the new `ActionMenu` primitive.
+- Commit number and text options when editing ends instead of on every keystroke, through `onCommit` on `Input`.
+  Add `parseNumberInput` to bring typed numbers inside the field bounds.
 - Select pinned examples and retrieve related sentences locally from workspace and global lists in `./glossary`.
 - Share `maxInstances` across `PipelineEditor`, `validateRegisteredPipeline`, and `runPipeline`.
   An over-limit plan aborts before executing any step.

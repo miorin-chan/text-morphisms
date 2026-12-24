@@ -16,6 +16,8 @@ export {
   MorphismsPrimitivesProvider,
   useMorphismsPrimitives,
   type MorphismsPrimitives,
+  type PrimitiveAction,
+  type PrimitiveActionMenuProps,
   type PrimitiveBadgeProps,
   type PrimitiveButtonProps,
   type PrimitiveInputProps,

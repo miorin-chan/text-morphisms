@@ -15,6 +15,7 @@ import {
   setAllReviewItems,
   setReviewItemStep,
   toggleReviewItem,
+  parseNumberInput,
   validateConfig,
   validatePatches,
   validatePipelineSpec,
@@ -576,4 +577,11 @@ test('zero-width boundary insertions shift adjacent suggestions without supersed
 
   const bothEnabled = toggleReviewItem(toggleReviewItem(review, fooSug.id), barSug.id)
   assert.equal(renderReviewedText(bothEnabled), 'FOO! >>BAR')
+})
+
+test('parseNumberInput keeps typed numbers inside the field bounds and rejects other text', () => {
+  const units = { min: 4, max: 500, integer: true }
+  assert.deepEqual(['60', '2', '9999', '48.6'].map(raw => parseNumberInput(units, raw)), [60, 4, 500, 49])
+  assert.equal(parseNumberInput({ min: 0.5, max: 15 }, '2.5'), 2.5)
+  for (const raw of ['', '  ', '-', 'abc', 'Infinity']) assert.equal(parseNumberInput(units, raw), undefined)
 })

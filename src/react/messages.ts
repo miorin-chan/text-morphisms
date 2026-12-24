@@ -4,13 +4,11 @@ export type MorphismsLocale = 'en' | 'zh'
 
 export interface MorphismsMessages {
   readonly addMorphism: string
-  readonly selectMorphismPlaceholder: string
   readonly emptyPipeline: string
   readonly moveUp: string
   readonly moveDown: string
   readonly remove: string
-  readonly configure: string
-  readonly hideConfig: string
+  readonly moreActions: string
   readonly enabled: string
   readonly missingMorphismTitle: string
   readonly missingMorphismHint: string
@@ -48,13 +46,11 @@ export interface MorphismsMessages {
 
 export const MESSAGES_EN: MorphismsMessages = {
   addMorphism: 'Add pass',
-  selectMorphismPlaceholder: 'Select a morphism to add...',
   emptyPipeline: 'No passes configured yet.',
   moveUp: 'Move up',
   moveDown: 'Move down',
   remove: 'Remove',
-  configure: 'Configure',
-  hideConfig: 'Hide',
+  moreActions: 'More actions',
   enabled: 'Enabled',
   missingMorphismTitle: 'Unregistered pass',
   missingMorphismHint: 'Preserved as read-only placeholder; original config is kept intact.',
@@ -92,13 +88,11 @@ export const MESSAGES_EN: MorphismsMessages = {
 
 export const MESSAGES_ZH: MorphismsMessages = {
   addMorphism: '添加算子',
-  selectMorphismPlaceholder: '选择要添加的改写算子…',
   emptyPipeline: '尚未配置任何改写算子。',
   moveUp: '上移',
   moveDown: '下移',
   remove: '移除',
-  configure: '配置',
-  hideConfig: '收起',
+  moreActions: '更多操作',
   enabled: '启用',
   missingMorphismTitle: '未注册算子',
   missingMorphismHint: '已作为只读占位卡片保留，原始配置不会被删除。',
