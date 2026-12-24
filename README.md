@@ -2,8 +2,8 @@
 
 English | [中文](README.zh.md)
 
-Functional unary text-rewriting morphism pipeline, declarative dynamic schema,
-headless step-reversible review state machine, built-in `spaced-acronyms` morphism,
+Functional unary text-rewriting morphism pipeline, segmenter combinators, declarative dynamic schema,
+headless step-reversible review state machine, built-in `spaced-acronyms` and `sentence-chunks` morphisms,
 and isomorphic React editor and review UI.
 Ships ES modules and TypeScript declarations with zero runtime dependencies.
 
@@ -103,6 +103,21 @@ After an upstream step changes the text, resolve the scan against the new input.
 
 For sentence examples, call `exampleReferences(global, workspace, excluded)` from the same entry point.
 Read `pinned` for fixed sentences and call `search(text)` on the current input for related sentences.
+
+## Chunk long passages into short sentences
+
+Register `createSentenceChunksDefinition()` (`role: 'segment'`) to split prose into sentence-sized UTF-16 spans
+before downstream rewrites, merging short fragments and explicit self-corrections back into the preceding chunk.
+Use `chunkMorphism(morphism, segmenter)` directly when running outside `PipelineSpec`.
+
+```ts
+import { chunkMorphism, segmentSentenceChunks } from '@miorin/text-morphisms'
+
+const perChunk = chunkMorphism(
+  text => ({ patches: [{ start: 0, end: 0, to: '> ' }] }),
+  text => segmentSentenceChunks(text, { minUnits: 8, maxUnits: 48, mergeRepairs: true }),
+)
+```
 
 ## React usage
 

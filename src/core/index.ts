@@ -1,5 +1,13 @@
 export { diffToPatches, type DiffToPatchesOptions } from './diff.js'
-export { applyPatches, runPipeline, validatePatches, type PatchValidationResult } from './pipeline.js'
+export {
+  applyPatches,
+  chunkMorphism,
+  runPipeline,
+  validatePatches,
+  validateSpans,
+  type PatchValidationResult,
+  type SpanValidationResult,
+} from './pipeline.js'
 export { createMorphismRegistry, validateRegisteredPipeline, type MorphismRegistry } from './registry.js'
 export {
   buildReviewInlineSpans,
@@ -32,6 +40,16 @@ export {
   type MatchSpacedAcronymsOptions,
   type SpacedAcronymsConfig,
 } from './spaced-acronyms.js'
+export {
+  DEFAULT_SENTENCE_CHUNKS_CONFIG,
+  SENTENCE_CHUNKS_ID,
+  SENTENCE_CHUNKS_SCHEMA,
+  countLexicalUnits,
+  createSentenceChunksDefinition,
+  segmentSentenceChunks,
+  sentenceChunksSegmenter,
+  type SentenceChunksConfig,
+} from './sentence-chunks.js'
 export type {
   AbortSignalLike,
   BooleanSchemaField,
@@ -51,6 +69,7 @@ export type {
   PatchAdvisory,
   PatchErrorCode,
   PatchMeta,
+  PatchMorphismDefinition,
   PatchValidationError,
   PipelineNodeSpec,
   PipelineSpec,
@@ -66,12 +85,18 @@ export type {
   ReviewSuggestionItem,
   SchemaField,
   SchemaVisibleWhen,
+  SegmentMorphismDefinition,
+  SegmentResult,
+  SpanErrorCode,
+  SpanValidationError,
   StepError,
   StepStatus,
   StepTrace,
   StringListSchemaField,
   StringSchemaField,
   TextMorphism,
+  TextSegmenter,
+  TextSpan,
   ValidationErrorCode,
   ValidationIssue,
 } from './types.js'

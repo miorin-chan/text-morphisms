@@ -56,7 +56,24 @@ export type TextMorphism<Config = unknown> = (
   ctx?: MorphismContext,
 ) => MorphismResult | Promise<MorphismResult>
 
-export type MorphismRole = 'rewrite' | 'validate'
+export interface TextSpan {
+  /** Non-empty UTF-16 half-open coordinates `0 <= start < end <= text.length`, never splitting a surrogate pair. */
+  readonly start: number
+  readonly end: number
+}
+
+export interface SegmentResult {
+  readonly spans: readonly TextSpan[]
+  readonly meta?: readonly PassageMeta[]
+}
+
+export type TextSegmenter<Config = unknown> = (
+  text: string,
+  config: Config,
+  ctx?: MorphismContext,
+) => SegmentResult | Promise<SegmentResult>
+
+export type MorphismRole = 'rewrite' | 'validate' | 'segment'
 export type MorphismExecution = 'local-deterministic' | 'model' | 'async'
 
 export interface SchemaVisibleWhen {
@@ -127,18 +144,30 @@ export interface ValidationIssue {
   readonly params?: Readonly<Record<string, string | number | boolean>>
 }
 
-export interface MorphismDefinition<Config = Record<string, unknown>> {
+interface MorphismDefinitionBase<Config = Record<string, unknown>> {
   readonly id: string
   readonly label: string
   readonly description?: string
-  readonly role: MorphismRole
   readonly execution: MorphismExecution
   /** Maximum number of nodes of this kind, including disabled nodes. Omit for unlimited reuse. */
   readonly maxInstances?: number
   readonly schema: ConfigSchema
   readonly defaultConfig: Config
+}
+
+export interface PatchMorphismDefinition<Config = Record<string, unknown>> extends MorphismDefinitionBase<Config> {
+  readonly role: 'rewrite' | 'validate'
   readonly run: TextMorphism<Config>
 }
+
+export interface SegmentMorphismDefinition<Config = Record<string, unknown>> extends MorphismDefinitionBase<Config> {
+  readonly role: 'segment'
+  readonly run: TextSegmenter<Config>
+}
+
+export type MorphismDefinition<Config = Record<string, unknown>> =
+  | PatchMorphismDefinition<Config>
+  | SegmentMorphismDefinition<Config>
 
 export type NodeErrorPolicy = 'skip' | 'abort'
 
@@ -173,6 +202,20 @@ export interface PatchValidationError {
   readonly message: string
 }
 
+export type SpanErrorCode =
+  | 'invalid-span-array'
+  | 'invalid-span'
+  | 'invalid-range'
+  | 'out-of-bounds'
+  | 'surrogate-split'
+  | 'unsorted-or-overlapping'
+
+export interface SpanValidationError {
+  readonly index: number
+  readonly code: SpanErrorCode
+  readonly message: string
+}
+
 export type StepStatus =
   | 'applied'
   | 'unchanged'
@@ -180,6 +223,7 @@ export type StepStatus =
   | 'missing'
   | 'invalid-config'
   | 'invalid-patches'
+  | 'invalid-spans'
   | 'timeout'
   | 'cancelled'
   | 'error'
@@ -197,8 +241,10 @@ export interface StepTrace {
   readonly after: string
   readonly patches: readonly Patch[]
   readonly meta: readonly PassageMeta[]
+  readonly segments?: readonly TextSpan[]
   readonly issues?: readonly ValidationIssue[]
   readonly patchErrors?: readonly PatchValidationError[]
+  readonly spanErrors?: readonly SpanValidationError[]
   readonly error?: StepError
   readonly durationMs: number
 }

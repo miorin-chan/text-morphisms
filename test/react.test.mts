@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import {
   buildReviewState,
   createMorphismRegistry,
+  createSentenceChunksDefinition,
   createSpacedAcronymsDefinition,
   diffToPatches,
   renderReviewedText,
@@ -110,12 +111,13 @@ function walkFiles(dir: string): string[] {
 }
 
 test('PipelineEditor renders ordered track, badges, and read-only placeholder for unregistered morphisms', () => {
-  const registry = createMorphismRegistry([createSpacedAcronymsDefinition('default')])
+  const registry = createMorphismRegistry([createSpacedAcronymsDefinition('default'), createSentenceChunksDefinition()])
   const spec: PipelineSpec = {
     version: 1,
     nodes: [
       { id: 'n1', morphismId: 'spaced-acronyms', enabled: true, config: { catalogueRef: 'default', preselect: true } },
       { id: 'n2', morphismId: 'unknown-plugin-pass', enabled: true, config: { secretFlag: 42 } },
+      { id: 'n3', morphismId: 'sentence-chunks', enabled: true, config: { minUnits: 8, maxUnits: 48, mergeRepairs: true } },
     ],
   }
 
@@ -131,10 +133,34 @@ test('PipelineEditor renders ordered track, badges, and read-only placeholder fo
   assert.match(html, /Spaced acronyms/)
   assert.match(html, /本地确定性/)
   assert.match(html, /改写/)
+  assert.match(html, /Sentence chunks/)
+  assert.match(html, /分块/)
   // Unregistered morphism rendered as read-only placeholder preserving original JSON config.
   assert.match(html, /data-missing="true"/)
   assert.match(html, /未注册算子: unknown-plugin-pass/)
   assert.match(html, /&quot;secretFlag&quot;: 42/)
+
+  const enHtml = renderToStaticMarkup(
+    React.createElement(PipelineEditor, {
+      spec: { version: 1, nodes: [spec.nodes[2]] },
+      registry,
+      locale: 'en',
+      onChange: () => {},
+    }),
+  )
+  assert.match(enHtml, /Segment/)
+
+  const formHtml = renderToStaticMarkup(
+    React.createElement(SchemaConfigForm, {
+      schema: createSentenceChunksDefinition().schema,
+      value: { minUnits: 6, maxUnits: 32, mergeRepairs: false },
+      locale: 'en',
+      onChange: () => {},
+    }),
+  )
+  assert.match(formHtml, /Minimum chunk units/)
+  assert.match(formHtml, /Maximum chunk units/)
+  assert.match(formHtml, /Merge self-corrections/)
 })
 
 test('SchemaConfigForm respects pure-data visibleWhen and formats localized validation errors', () => {

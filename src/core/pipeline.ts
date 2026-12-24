@@ -6,17 +6,26 @@ import type {
   MorphismResult,
   PassageMeta,
   Patch,
+  PatchMeta,
   PatchValidationError,
   PipelineNodeSpec,
   PipelineSpec,
   PipelineTrace,
+  SegmentResult,
+  SpanValidationError,
   StepStatus,
   StepTrace,
+  TextMorphism,
+  TextSpan,
 } from './types.js'
 
 export type PatchValidationResult =
   | { readonly ok: true; readonly patches: readonly Patch[] }
   | { readonly ok: false; readonly errors: readonly PatchValidationError[] }
+
+export type SpanValidationResult =
+  | { readonly ok: true; readonly spans: readonly TextSpan[] }
+  | { readonly ok: false; readonly errors: readonly SpanValidationError[] }
 
 function isSurrogateSplit(text: string, index: number): boolean {
   if (index <= 0 || index >= text.length) return false
@@ -93,6 +102,108 @@ export function validatePatches(text: string, raw: readonly Patch[]): PatchValid
   return errors.length ? { ok: false, errors } : { ok: true, patches: normalized }
 }
 
+/**
+ * Validate a segmenter's spans against its input `text`:
+ * - Strictly non-empty integer UTF-16 bounds `0 <= start < end <= text.length`.
+ * - Never splits a UTF-16 surrogate pair.
+ * - Sorted and non-overlapping (`prev.end <= next.start`).
+ */
+export function validateSpans(text: string, raw: readonly TextSpan[]): SpanValidationResult {
+  if (!Array.isArray(raw)) {
+    return { ok: false, errors: [{ index: -1, code: 'invalid-span-array', message: 'spans must be an array' }] }
+  }
+  const errors: SpanValidationError[] = []
+  const normalized: TextSpan[] = []
+  let prevStart = -1
+  let prevEnd = -1
+
+  for (let i = 0; i < raw.length; i++) {
+    const span = raw[i]
+    if (!span || typeof span !== 'object') {
+      errors.push({ index: i, code: 'invalid-span', message: 'span must be an object' })
+      continue
+    }
+    const { start, end } = span
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start >= end) {
+      errors.push({ index: i, code: 'invalid-range', message: `invalid span [${String(start)}, ${String(end)})` })
+      continue
+    }
+    if (start < 0 || end > text.length) {
+      errors.push({ index: i, code: 'out-of-bounds', message: `span [${start}, ${end}) exceeds text length ${text.length}` })
+      continue
+    }
+    if (isSurrogateSplit(text, start) || isSurrogateSplit(text, end)) {
+      errors.push({ index: i, code: 'surrogate-split', message: `span [${start}, ${end}) splits a UTF-16 surrogate pair` })
+      continue
+    }
+    if (prevEnd >= 0 && start < prevEnd) {
+      errors.push({ index: i, code: 'unsorted-or-overlapping', message: `span [${start}, ${end}) overlaps or precedes [${prevStart}, ${prevEnd})` })
+      continue
+    }
+    prevStart = start
+    prevEnd = end
+    normalized.push({ start, end })
+  }
+
+  return errors.length ? { ok: false, errors } : { ok: true, spans: normalized }
+}
+
+function mergePatchMeta(left?: PatchMeta, right?: PatchMeta): PatchMeta | undefined {
+  if (!left) return right
+  if (!right) return left
+  const advisories = [...(left.advisories ?? []), ...(right.advisories ?? [])]
+  const detail = left.detail || right.detail ? { ...left.detail, ...right.detail } : undefined
+  return {
+    ...left,
+    ...right,
+    ...(advisories.length ? { advisories } : {}),
+    ...(detail ? { detail } : {}),
+  }
+}
+
+/**
+ * Lift validated chunk-local patches onto passage coordinates, coalescing
+ * compatible zero-width patches that meet at a shared chunk boundary.
+ */
+function appendLiftedPatches(target: Patch[], chunkPatches: readonly Patch[], offset: number): void {
+  for (const raw of chunkPatches) {
+    const curr: Patch = { ...raw, start: raw.start + offset, end: raw.end + offset }
+    const prev = target.at(-1)
+    if (prev && prev.start === prev.end && curr.start === curr.end && prev.start === curr.start) {
+      const meta = mergePatchMeta(prev.meta, curr.meta)
+      const prevActive = prev.preselect ?? true
+      const currActive = curr.preselect ?? true
+      if (prev.to !== undefined && curr.to !== undefined && prevActive === currActive) {
+        target[target.length - 1] = {
+          start: prev.start,
+          end: prev.end,
+          to: prev.to + curr.to,
+          preselect: prevActive,
+          ...(meta !== undefined ? { meta } : {}),
+        }
+        continue
+      }
+      if (prev.to === undefined && curr.to === undefined) {
+        target[target.length - 1] = {
+          start: prev.start,
+          end: prev.end,
+          ...(meta !== undefined ? { meta } : {}),
+        }
+        continue
+      }
+      if (prev.to !== undefined && curr.to === undefined) {
+        target[target.length - 1] = { ...prev, ...(meta !== undefined ? { meta } : {}) }
+        continue
+      }
+      if (prev.to === undefined && curr.to !== undefined) {
+        target[target.length - 1] = { ...curr, ...(meta !== undefined ? { meta } : {}) }
+        continue
+      }
+    }
+    target.push(curr)
+  }
+}
+
 /** Apply all active patches (`to !== undefined && preselect !== false`) to `text`. */
 export function applyPatches(text: string, patches: readonly Patch[]): string {
   const checked = validatePatches(text, patches)
@@ -121,7 +232,7 @@ function noopStep(
   status: StepStatus,
   text: string,
   startMs: number,
-  extra?: Partial<Pick<StepTrace, 'issues' | 'patchErrors' | 'error'>>,
+  extra?: Partial<Pick<StepTrace, 'issues' | 'patchErrors' | 'spanErrors' | 'error'>>,
 ): StepTrace {
   return {
     nodeId: node.id,
@@ -198,6 +309,48 @@ function normalizePassageMeta(meta: readonly PassageMeta[] | undefined): readonl
     : []
 }
 
+/**
+ * Higher-order combinator that runs a unary `TextMorphism` sequentially across
+ * spans returned by a segmenter and lifts patches back to full-text coordinates.
+ */
+export function chunkMorphism<Config = unknown>(
+  morphism: TextMorphism<Config>,
+  segment: (
+    text: string,
+    ctx?: MorphismContext,
+  ) => readonly TextSpan[] | SegmentResult | Promise<readonly TextSpan[] | SegmentResult>,
+): TextMorphism<Config> {
+  return async (text, config, ctx) => {
+    const rawSeg = await segment(text, ctx)
+    const spans = Array.isArray(rawSeg) ? rawSeg : (rawSeg as SegmentResult).spans
+    const segMeta = Array.isArray(rawSeg) ? [] : normalizePassageMeta((rawSeg as SegmentResult).meta)
+    const checkedSpans = validateSpans(text, spans)
+    if (!checkedSpans.ok) {
+      throw new Error(`Invalid spans: ${checkedSpans.errors.map(e => `${e.code}@${e.index}`).join(', ')}`)
+    }
+    const lifted: Patch[] = []
+    const meta: PassageMeta[] = [...segMeta]
+    for (const span of checkedSpans.spans) {
+      if (ctx?.signal?.aborted) {
+        throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('Aborted')
+      }
+      const chunkText = text.slice(span.start, span.end)
+      const res = await morphism(chunkText, config, ctx)
+      const checked = validatePatches(chunkText, res?.patches)
+      if (!checked.ok) {
+        throw new Error(`Invalid patches: ${checked.errors.map(e => `${e.code}@${e.index}`).join(', ')}`)
+      }
+      appendLiftedPatches(lifted, checked.patches, span.start)
+      meta.push(...normalizePassageMeta(res.meta))
+    }
+    const combined = validatePatches(text, lifted)
+    if (!combined.ok) {
+      throw new Error(`Invalid combined patches: ${combined.errors.map(e => `${e.code}@${e.index}`).join(', ')}`)
+    }
+    return meta.length ? { patches: combined.patches, meta } : { patches: combined.patches }
+  }
+}
+
 export async function runPipeline(
   original: string,
   spec: PipelineSpec,
@@ -214,6 +367,7 @@ export async function runPipeline(
     return { original, output: original, steps: [step], aborted: true }
   }
   let current = original
+  let activeSpans: readonly TextSpan[] | undefined
   const steps: StepTrace[] = []
   let aborted = false
 
@@ -246,6 +400,151 @@ export async function runPipeline(
         error: { code: 'invalid-config', message: `Invalid config for morphism "${node.morphismId}"` },
       }))
       if (abortOnError) { aborted = true; break }
+      continue
+    }
+
+    if (def.role === 'segment') {
+      const exec = await runWithAbortAndTimeout<SegmentResult>(
+        signal => def.run(current, cfg.value, { ...ctx, signal }),
+        ctx?.signal,
+        node.timeoutMs,
+      )
+      if (!exec.ok) {
+        steps.push(noopStep(node, exec.status, current, startMs, {
+          error: { code: exec.status === 'error' ? 'execution-error' : exec.status, message: exec.message },
+        }))
+        if (exec.status === 'cancelled' || abortOnError) { aborted = true; break }
+        continue
+      }
+
+      const checkedSpans = validateSpans(current, exec.value?.spans)
+      if (!checkedSpans.ok) {
+        steps.push(noopStep(node, 'invalid-spans', current, startMs, {
+          spanErrors: checkedSpans.errors,
+          error: { code: 'invalid-spans', message: `Morphism "${node.morphismId}" emitted invalid spans` },
+        }))
+        if (abortOnError) { aborted = true; break }
+        continue
+      }
+
+      activeSpans = checkedSpans.spans
+      steps.push({
+        nodeId: node.id,
+        morphismId: node.morphismId,
+        status: 'unchanged',
+        before: current,
+        after: current,
+        patches: [],
+        segments: checkedSpans.spans,
+        meta: normalizePassageMeta(exec.value.meta),
+        durationMs: Math.max(0, nowMs() - startMs),
+      })
+      continue
+    }
+
+    if (activeSpans !== undefined) {
+      if (activeSpans.length === 0) {
+        steps.push({
+          nodeId: node.id,
+          morphismId: node.morphismId,
+          status: 'unchanged',
+          before: current,
+          after: current,
+          patches: [],
+          meta: [],
+          durationMs: Math.max(0, nowMs() - startMs),
+        })
+        continue
+      }
+
+      const deadlineMs = node.timeoutMs !== undefined && node.timeoutMs > 0 ? startMs + node.timeoutMs : undefined
+      const liftedPatches: Patch[] = []
+      const combinedMeta: PassageMeta[] = []
+      const nextSpans: TextSpan[] = []
+      let cumulativeDelta = 0
+      let failed = false
+
+      for (const span of activeSpans) {
+        if (ctx?.signal?.aborted) {
+          aborted = true
+          steps.push(noopStep(node, 'cancelled', current, startMs))
+          failed = true
+          break
+        }
+        const remainingMs = deadlineMs !== undefined ? deadlineMs - nowMs() : undefined
+        if (remainingMs !== undefined && remainingMs <= 0) {
+          steps.push(noopStep(node, 'timeout', current, startMs, { error: { code: 'timeout', message: 'Timeout' } }))
+          if (abortOnError) aborted = true
+          failed = true
+          break
+        }
+
+        const chunkText = current.slice(span.start, span.end)
+        const exec = await runWithAbortAndTimeout<MorphismResult>(
+          signal => def.run(chunkText, cfg.value, { ...ctx, signal }),
+          ctx?.signal,
+          remainingMs,
+        )
+        if (!exec.ok) {
+          steps.push(noopStep(node, exec.status, current, startMs, {
+            error: { code: exec.status === 'error' ? 'execution-error' : exec.status, message: exec.message },
+          }))
+          if (exec.status === 'cancelled' || abortOnError) aborted = true
+          failed = true
+          break
+        }
+
+        const checked = validatePatches(chunkText, exec.value?.patches)
+        if (!checked.ok) {
+          steps.push(noopStep(node, 'invalid-patches', current, startMs, {
+            patchErrors: checked.errors,
+            error: { code: 'invalid-patches', message: `Morphism "${node.morphismId}" emitted invalid patches` },
+          }))
+          if (abortOnError) aborted = true
+          failed = true
+          break
+        }
+
+        appendLiftedPatches(liftedPatches, checked.patches, span.start)
+        combinedMeta.push(...normalizePassageMeta(exec.value.meta))
+        const chunkDelta = checked.patches.reduce(
+          (sum, p) => p.to !== undefined && p.preselect !== false ? sum + p.to.length - (p.end - p.start) : sum,
+          0,
+        )
+        const nextStart = span.start + cumulativeDelta
+        const nextEnd = span.end + cumulativeDelta + chunkDelta
+        if (nextEnd > nextStart) nextSpans.push({ start: nextStart, end: nextEnd })
+        cumulativeDelta += chunkDelta
+      }
+
+      if (failed) {
+        if (aborted) break
+        continue
+      }
+
+      const combined = validatePatches(current, liftedPatches)
+      if (!combined.ok) {
+        steps.push(noopStep(node, 'invalid-patches', current, startMs, {
+          patchErrors: combined.errors,
+          error: { code: 'invalid-patches', message: `Morphism "${node.morphismId}" emitted invalid patches` },
+        }))
+        if (abortOnError) { aborted = true; break }
+        continue
+      }
+
+      const after = applyPatches(current, combined.patches)
+      steps.push({
+        nodeId: node.id,
+        morphismId: node.morphismId,
+        status: after !== current ? 'applied' : 'unchanged',
+        before: current,
+        after,
+        patches: combined.patches,
+        meta: combinedMeta,
+        durationMs: Math.max(0, nowMs() - startMs),
+      })
+      current = after
+      activeSpans = nextSpans
       continue
     }
 

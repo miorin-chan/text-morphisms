@@ -145,8 +145,11 @@ export interface MorphismResult {
 
 ## 动态 Schema 与注册表
 
-- **算子定义（`MorphismDefinition`）** 包含 `id`、默认显示名与说明、角色标签（`rewrite` | `validate`）、
+- **算子定义（`MorphismDefinition`）** 包含 `id`、默认显示名与说明、角色标签（`rewrite` | `validate` | `segment`）、
   执行属性（`local-deterministic` | `model` | `async`）、声明式 `ConfigSchema`、默认配置与算子实现。
+`MorphismDefinition` 为按 `role` 区分的联合类型：
+`rewrite` / `validate` 实现 `TextMorphism`（返回 `{ patches, meta? }`），
+`segment` 实现 `TextSegmenter`（返回 `{ spans, meta? }`）。
 宿主可在注册时声明正整数 `maxInstances`，缺省不限。
 按 `morphismId` 计数，停用的节点仍占一个名额。
 - **轻量动态 Schema**：纯数据 JSON 结构，描述字段键名、类型（`boolean`、`number`、`string`、`enum`、
@@ -191,6 +194,34 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
 `pinned` 按保存顺序保留最多两条固定句。`search(text)` 按各分句与动态例句的相邻词元对计算 Dice 相似度，
 取至少三对重合且最高分超过 0.30 的前三句，同分按工作区优先、保存顺序排列。
 例句只供参考，不产生补丁。
+
+## 分块算子（`role: 'segment'`）与短句分块（`sentence-chunks`）
+
+小型润色模型在独立短句上的改写效果往往优于长段整写，而只改标点或换行仍会让下游模型一次吞下全文。
+分块算子在不修改正文的前提下，返回按起点升序、互不重叠、非空且不切破 UTF-16 代理对的 `TextSpan[]`，
+供后续 `rewrite` / `validate` 节点逐块独立处理。
+
+- **校验与组合子**：`validateSpans(text, spans)` 拒绝越界、空或逆序区间、重叠及代理对切分。
+  `chunkMorphism(morphism, segment)` 为管线外的调用方将任意一元 `TextMorphism` 包装为分块执行，
+  按顺序把局部 `Patch[]` 抬升回原文坐标，并合并相邻分块边界上兼容的零宽插入（避免误触 `duplicate-zero-width`）。
+- **管线执行轨迹**：`runPipeline` 执行 `segment` 节点时保持 `status: 'unchanged'` 与 `before === after`，
+  在 `StepTrace.segments` 中记录已校验的分块区间，兼容仅依赖 `applied` / `before` / `after` 的审阅消费者。
+  随后的 `rewrite` / `validate` 节点按当前分块顺序执行，共享节点级 `timeoutMs` 预算；
+  任一分块失败、超时或产出非法补丁时原子跳过或中止。
+  成功应用后，内核按每块净长度差前向更新 `activeSpans` 坐标，供再下一节点沿用。
+- **内置 `sentence-chunks` 算子**：默认 `{ minUnits: 8, maxUnits: 48, mergeRepairs: true }`。
+  1. **跨语种词法计量（`countLexicalUnits`）**：汉字、假名、泰文每字计 1 单位，按空白分隔的词/数字每词计 1 单位，
+     标点与空白计 0；围栏代码块与 0 单位行（如 `---`）直接跳过。
+  2. **一级断句与行边界**：不跨换行或段落合并。
+     在行内按 `[。！？；]` 及受保护的 ASCII `.!?` / `;` 断句，跳过行内反引号代码、URL、
+     小数（`3.14`）、版本号/文件名（`v0.4.0`、`foo.ts`）、常见缩写（`Dr.`、`e.g.`、
+     `i.e.`、大写首字母缩写）以及长度不超过 `maxUnits` 的成对引号/括号。
+  3. **超长句二级切分**：仅当单句词法单位超过 `maxUnits` 时，在顶层子句分隔符（`[，,、：:；;]`，
+     排除数字间的 `,` 与 `:`，以及省略号）处按 `[minUnits, maxUnits]` 贪心切分；末尾不足 `minUnits` 的子句回并到前一块。
+  4. **短句与显式改口回并**：同行内，句首不足 `minUnits` 的短块向后并入下一句；
+     后续不足 `minUnits` 的短句优先向前并入前一块（受上限约束，尾句无条件回并）；开启 `mergeRepairs` 时，
+     以明确中英文改口词开头的句子（如 `哦不对，`、`不是，`、`说错了`、`Wait, no`、`I mean`、
+     `Scratch that`）在不超过 `maxUnits + max(minUnits, ceil(maxUnits * 0.5))` 时向前并入前一句。
 
 ## 单字符缩写合并（`spaced-acronyms`）
 
@@ -258,7 +289,7 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
 
 | 子路径 | 运行环境 | 职责与边界 |
 | --- | --- | --- |
-| `@miorin/text-morphisms`（重导出 `./core`） | 全环境（零 Node / DOM / React / DSH） | 核心类型、管线执行器、`validatePatches`、`diffToPatches`、headless 审阅状态机、动态 Schema 与校验、注册表及内置 `spaced-acronyms` 算子。 |
+| `@miorin/text-morphisms`（重导出 `./core`） | 全环境（零 Node / DOM / React / DSH） | 核心类型、管线执行器、`validatePatches`、`validateSpans`、`chunkMorphism`、`diffToPatches`、headless 审阅状态机、动态 Schema 与校验、注册表及内置 `spaced-acronyms`、`sentence-chunks` 算子。 |
 | `@miorin/text-morphisms/glossary` | 同 `./core` | 术语分层、索引、建议算子和参考视图。只导入核心类型，核心也无需加载词表。 |
 | `@miorin/text-morphisms/react` | 浏览器 / React 18–19（零 DSH） | `<PipelineEditor>`、`<SchemaConfigForm>`、`<RewriteReview>`、内置默认原语与中英默认文案。 |
 
