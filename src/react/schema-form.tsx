@@ -122,6 +122,7 @@ export function SchemaConfigForm({
                   <Input
                     id={fieldId}
                     type="number"
+                    aria-label={field.label}
                     disabled={disabled}
                     value={typeof current === 'number' ? String(current) : String(field.default)}
                     onChange={raw => {
@@ -134,6 +135,7 @@ export function SchemaConfigForm({
                   <Input
                     id={fieldId}
                     type="text"
+                    aria-label={field.label}
                     disabled={disabled}
                     placeholder={field.placeholder}
                     value={typeof current === 'string' ? current : field.default}
@@ -143,6 +145,7 @@ export function SchemaConfigForm({
                 {field.type === 'enum' && (
                   <Select
                     id={fieldId}
+                    aria-label={field.label}
                     disabled={disabled}
                     value={typeof current === 'string' ? current : field.default}
                     options={field.options}
@@ -164,6 +167,7 @@ export function SchemaConfigForm({
                   return options.length > 0 ? (
                     <Select
                       id={fieldId}
+                      aria-label={field.label}
                       disabled={disabled}
                       value={strVal}
                       options={options}
@@ -173,6 +177,7 @@ export function SchemaConfigForm({
                   ) : (
                     <Input
                       id={fieldId}
+                      aria-label={field.label}
                       disabled={disabled}
                       value={strVal}
                       placeholder={field.refKind}

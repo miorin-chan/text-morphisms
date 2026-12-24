@@ -12,6 +12,7 @@ import type {
   PipelineSpec,
   PipelineTrace,
   SegmentResult,
+  SegmentSpan,
   SpanValidationError,
   StepStatus,
   StepTrace,
@@ -102,18 +103,17 @@ export function validatePatches(text: string, raw: readonly Patch[]): PatchValid
   return errors.length ? { ok: false, errors } : { ok: true, patches: normalized }
 }
 
-/**
- * Validate a segmenter's spans against its input `text`:
- * - Strictly non-empty integer UTF-16 bounds `0 <= start < end <= text.length`.
- * - Never splits a UTF-16 surrogate pair.
- * - Sorted and non-overlapping (`prev.end <= next.start`).
- */
-export function validateSpans(text: string, raw: readonly TextSpan[]): SpanValidationResult {
+function validateSegmentSpans(
+  text: string,
+  raw: readonly SegmentSpan[],
+): { readonly ok: true; readonly spans: readonly TextSpan[]; readonly activeSpans: readonly SegmentSpan[] }
+  | { readonly ok: false; readonly errors: readonly SpanValidationError[] } {
   if (!Array.isArray(raw)) {
     return { ok: false, errors: [{ index: -1, code: 'invalid-span-array', message: 'spans must be an array' }] }
   }
   const errors: SpanValidationError[] = []
   const normalized: TextSpan[] = []
+  const activeSpans: SegmentSpan[] = []
   let prevStart = -1
   let prevEnd = -1
 
@@ -123,7 +123,7 @@ export function validateSpans(text: string, raw: readonly TextSpan[]): SpanValid
       errors.push({ index: i, code: 'invalid-span', message: 'span must be an object' })
       continue
     }
-    const { start, end } = span
+    const { start, end, trimEndLength } = span
     if (!Number.isInteger(start) || !Number.isInteger(end) || start >= end) {
       errors.push({ index: i, code: 'invalid-range', message: `invalid span [${String(start)}, ${String(end)})` })
       continue
@@ -143,9 +143,100 @@ export function validateSpans(text: string, raw: readonly TextSpan[]): SpanValid
     prevStart = start
     prevEnd = end
     normalized.push({ start, end })
+    activeSpans.push(typeof trimEndLength === 'function' ? { start, end, trimEndLength } : { start, end })
   }
 
-  return errors.length ? { ok: false, errors } : { ok: true, spans: normalized }
+  return errors.length ? { ok: false, errors } : { ok: true, spans: normalized, activeSpans }
+}
+
+/**
+ * Validate a segmenter's spans against its input `text`:
+ * - Strictly non-empty integer UTF-16 bounds `0 <= start < end <= text.length`.
+ * - Never splits a UTF-16 surrogate pair.
+ * - Sorted and non-overlapping (`prev.end <= next.start`).
+ */
+export function validateSpans(text: string, raw: readonly SegmentSpan[]): SpanValidationResult {
+  const checked = validateSegmentSpans(text, raw)
+  return checked.ok ? { ok: true, spans: checked.spans } : checked
+}
+
+function validTrimCount(spanText: string, fn?: (text: string) => number): number {
+  if (!fn) return 0
+  const count = fn(spanText)
+  if (!Number.isInteger(count) || count <= 0 || count >= spanText.length) return 0
+  return isSurrogateSplit(spanText, spanText.length - count) ? 0 : count
+}
+
+function patchOverlapsRange(patch: Patch, start: number, end: number): boolean {
+  if (patch.start === patch.end) return patch.start > start && patch.start < end
+  return patch.start < end && start < patch.end
+}
+
+/**
+ * Mechanically trim `trimCount` trailing UTF-16 code units from the output of
+ * `applyPatches(chunkText, patches)` directly on the validated `Patch[]`, preserving
+ * metadata, advisories, and `preselect` without re-running diff alignment.
+ */
+function trimOutputTailFromPatches(
+  chunkText: string,
+  patches: readonly Patch[],
+  trimCount: number,
+): readonly Patch[] {
+  const nextActive: Patch[] = []
+  const inactive: Patch[] = []
+  for (const patch of patches) {
+    if (patch.to !== undefined && patch.preselect !== false) nextActive.push({ ...patch })
+    else inactive.push(patch)
+  }
+
+  const extraDeletes: Patch[] = []
+  let rem = trimCount
+  let cursor = chunkText.length
+
+  for (let i = nextActive.length - 1; i >= 0 && rem > 0; i--) {
+    const patch = nextActive[i]
+    if (cursor > patch.end) {
+      const cut = Math.min(rem, cursor - patch.end)
+      extraDeletes.push({ start: cursor - cut, end: cursor, to: '', preselect: true })
+      rem -= cut
+    }
+    if (rem > 0 && patch.to!.length > 0) {
+      const cut = Math.min(rem, patch.to!.length)
+      nextActive[i] = { ...patch, to: patch.to!.slice(0, patch.to!.length - cut) }
+      rem -= cut
+    }
+    cursor = patch.start
+  }
+
+  if (rem > 0 && cursor > 0) {
+    const cut = Math.min(rem, cursor)
+    extraDeletes.push({ start: cursor - cut, end: cursor, to: '', preselect: true })
+  }
+
+  extraDeletes.reverse()
+  const survivingInactive: Patch[] = []
+  for (const patch of inactive) {
+    const hitIdx = extraDeletes.findIndex(del => patchOverlapsRange(patch, del.start, del.end))
+    if (hitIdx >= 0) {
+      const advisories = patch.meta?.advisories
+      if (advisories?.length) {
+        const del = extraDeletes[hitIdx]
+        extraDeletes[hitIdx] = {
+          ...del,
+          meta: mergePatchMeta(del.meta, { advisories }),
+        }
+      }
+    } else {
+      survivingInactive.push(patch)
+    }
+  }
+
+  const combined = [...nextActive, ...extraDeletes, ...survivingInactive]
+    .sort((a, b) => a.start - b.start || a.end - b.end)
+  const coalesced: Patch[] = []
+  appendLiftedPatches(coalesced, combined, 0)
+  const checked = validatePatches(chunkText, coalesced)
+  return checked.ok ? checked.patches : patches
 }
 
 function mergePatchMeta(left?: PatchMeta, right?: PatchMeta): PatchMeta | undefined {
@@ -318,29 +409,39 @@ export function chunkMorphism<Config = unknown>(
   segment: (
     text: string,
     ctx?: MorphismContext,
-  ) => readonly TextSpan[] | SegmentResult | Promise<readonly TextSpan[] | SegmentResult>,
+  ) => readonly SegmentSpan[] | SegmentResult | Promise<readonly SegmentSpan[] | SegmentResult>,
 ): TextMorphism<Config> {
   return async (text, config, ctx) => {
     const rawSeg = await segment(text, ctx)
     const spans = Array.isArray(rawSeg) ? rawSeg : (rawSeg as SegmentResult).spans
     const segMeta = Array.isArray(rawSeg) ? [] : normalizePassageMeta((rawSeg as SegmentResult).meta)
-    const checkedSpans = validateSpans(text, spans)
+    const checkedSpans = validateSegmentSpans(text, spans)
     if (!checkedSpans.ok) {
       throw new Error(`Invalid spans: ${checkedSpans.errors.map(e => `${e.code}@${e.index}`).join(', ')}`)
     }
     const lifted: Patch[] = []
     const meta: PassageMeta[] = [...segMeta]
-    for (const span of checkedSpans.spans) {
+    for (const span of checkedSpans.activeSpans) {
       if (ctx?.signal?.aborted) {
         throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('Aborted')
       }
-      const chunkText = text.slice(span.start, span.end)
+      const rawChunk = text.slice(span.start, span.end)
+      const preCut = validTrimCount(rawChunk, span.trimEndLength)
+      const chunkText = preCut > 0 ? rawChunk.slice(0, rawChunk.length - preCut) : rawChunk
       const res = await morphism(chunkText, config, ctx)
       const checked = validatePatches(chunkText, res?.patches)
       if (!checked.ok) {
         throw new Error(`Invalid patches: ${checked.errors.map(e => `${e.code}@${e.index}`).join(', ')}`)
       }
-      appendLiftedPatches(lifted, checked.patches, span.start)
+      let chunkPatches = checked.patches
+      if (span.trimEndLength) {
+        const postCut = validTrimCount(applyPatches(chunkText, chunkPatches), span.trimEndLength)
+        if (postCut > 0) chunkPatches = trimOutputTailFromPatches(chunkText, chunkPatches, postCut)
+      }
+      appendLiftedPatches(lifted, chunkPatches, span.start)
+      if (preCut > 0) {
+        lifted.push({ start: span.end - preCut, end: span.end, to: '', preselect: true })
+      }
       meta.push(...normalizePassageMeta(res.meta))
     }
     const combined = validatePatches(text, lifted)
@@ -367,7 +468,7 @@ export async function runPipeline(
     return { original, output: original, steps: [step], aborted: true }
   }
   let current = original
-  let activeSpans: readonly TextSpan[] | undefined
+  let activeSpans: readonly SegmentSpan[] | undefined
   const steps: StepTrace[] = []
   let aborted = false
 
@@ -417,7 +518,7 @@ export async function runPipeline(
         continue
       }
 
-      const checkedSpans = validateSpans(current, exec.value?.spans)
+      const checkedSpans = validateSegmentSpans(current, exec.value?.spans)
       if (!checkedSpans.ok) {
         steps.push(noopStep(node, 'invalid-spans', current, startMs, {
           spanErrors: checkedSpans.errors,
@@ -427,18 +528,38 @@ export async function runPipeline(
         continue
       }
 
-      activeSpans = checkedSpans.spans
+      const segPatches: Patch[] = []
+      const nextActive: SegmentSpan[] = []
+      let cumulativeDelta = 0
+      for (const span of checkedSpans.activeSpans) {
+        const cut = validTrimCount(current.slice(span.start, span.end), span.trimEndLength)
+        if (cut > 0) {
+          segPatches.push({ start: span.end - cut, end: span.end, to: '', preselect: true })
+        }
+        const nextStart = span.start + cumulativeDelta
+        const nextEnd = span.end + cumulativeDelta - cut
+        if (nextEnd > nextStart) {
+          nextActive.push(
+            span.trimEndLength ? { start: nextStart, end: nextEnd, trimEndLength: span.trimEndLength } : { start: nextStart, end: nextEnd },
+          )
+        }
+        cumulativeDelta -= cut
+      }
+
+      const after = segPatches.length ? applyPatches(current, segPatches) : current
+      activeSpans = nextActive
       steps.push({
         nodeId: node.id,
         morphismId: node.morphismId,
-        status: 'unchanged',
+        status: after !== current ? 'applied' : 'unchanged',
         before: current,
-        after: current,
-        patches: [],
-        segments: checkedSpans.spans,
+        after,
+        patches: segPatches,
+        segments: nextActive.map(({ start, end }) => ({ start, end })),
         meta: normalizePassageMeta(exec.value.meta),
         durationMs: Math.max(0, nowMs() - startMs),
       })
+      current = after
       continue
     }
 
@@ -460,7 +581,7 @@ export async function runPipeline(
       const deadlineMs = node.timeoutMs !== undefined && node.timeoutMs > 0 ? startMs + node.timeoutMs : undefined
       const liftedPatches: Patch[] = []
       const combinedMeta: PassageMeta[] = []
-      const nextSpans: TextSpan[] = []
+      const nextSpans: SegmentSpan[] = []
       let cumulativeDelta = 0
       let failed = false
 
@@ -505,15 +626,25 @@ export async function runPipeline(
           break
         }
 
-        appendLiftedPatches(liftedPatches, checked.patches, span.start)
+        let chunkPatches = checked.patches
+        if (def.role === 'rewrite' && span.trimEndLength) {
+          const postCut = validTrimCount(applyPatches(chunkText, chunkPatches), span.trimEndLength)
+          if (postCut > 0) chunkPatches = trimOutputTailFromPatches(chunkText, chunkPatches, postCut)
+        }
+
+        appendLiftedPatches(liftedPatches, chunkPatches, span.start)
         combinedMeta.push(...normalizePassageMeta(exec.value.meta))
-        const chunkDelta = checked.patches.reduce(
+        const chunkDelta = chunkPatches.reduce(
           (sum, p) => p.to !== undefined && p.preselect !== false ? sum + p.to.length - (p.end - p.start) : sum,
           0,
         )
         const nextStart = span.start + cumulativeDelta
         const nextEnd = span.end + cumulativeDelta + chunkDelta
-        if (nextEnd > nextStart) nextSpans.push({ start: nextStart, end: nextEnd })
+        if (nextEnd > nextStart) {
+          nextSpans.push(
+            span.trimEndLength ? { start: nextStart, end: nextEnd, trimEndLength: span.trimEndLength } : { start: nextStart, end: nextEnd },
+          )
+        }
         cumulativeDelta += chunkDelta
       }
 

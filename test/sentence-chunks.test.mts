@@ -12,6 +12,7 @@ import {
   runPipeline,
   segmentSentenceChunks,
   setReviewItemStep,
+  trailingPunctuationLength,
   validateSpans,
   type MorphismDefinition,
   type PipelineSpec,
@@ -293,4 +294,120 @@ test('runPipeline reports invalid-spans when a segmenter emits malformed ranges'
   assert.equal(trace.aborted, true)
   assert.equal(trace.steps[0].status, 'invalid-spans')
   assert.equal(trace.steps[0].spanErrors?.[0].code, 'invalid-range')
+})
+
+test('trailingPunctuationLength handles strip-period and strip-all while protecting ellipses, abbreviations, code, and quotes', () => {
+  assert.equal(trailingPunctuationLength('今天先把接口整理一下。', 'keep'), 0)
+  assert.equal(trailingPunctuationLength('今天先把接口整理一下。', 'strip-period'), 1)
+  assert.equal(trailingPunctuationLength('Update the API.', 'strip-period'), 1)
+  assert.equal(trailingPunctuationLength('这样行吗？', 'strip-period'), 0)
+  assert.equal(trailingPunctuationLength('太好了！', 'strip-period'), 0)
+  assert.equal(trailingPunctuationLength('这样行吗？', 'strip-all'), 1)
+  assert.equal(trailingPunctuationLength('Wait?!', 'strip-all'), 2)
+  assert.equal(trailingPunctuationLength('今天先把接口整理一下，', 'strip-all'), 1)
+
+  for (const protectedText of ['Wait...', '等待……', 'etc.', 'e.g.', 'i.e.', 'U.S.', 'Ph.D.', 'Dr.', '3.14', 'v0.4.0', 'run `foo.`', '他说「先别发。」', '。']) {
+    assert.equal(trailingPunctuationLength(protectedText, 'strip-period'), 0, `strip-period: ${protectedText}`)
+    assert.equal(trailingPunctuationLength(protectedText, 'strip-all'), 0, `strip-all: ${protectedText}`)
+  }
+  assert.equal(trailingPunctuationLength('run `a.`.', 'strip-period'), 1)
+  assert.equal(trailingPunctuationLength('3.14.', 'strip-period'), 1)
+})
+
+test('trailingPunctuation runs mechanically at line end across pure-local, chunked model, and chunkMorphism flows', async () => {
+  const seen: string[] = []
+  const appendPeriodLlm: MorphismDefinition = {
+    id: 'append-llm', label: 'Append LLM', role: 'rewrite', execution: 'model',
+    schema: { fields: [] }, defaultConfig: {},
+    run(text) {
+      seen.push(text)
+      const cleaned = text.replace('然后，然后', '').replace('先别发', '先发')
+      const after = cleaned.endsWith('。') || cleaned.endsWith('.') ? cleaned : `${cleaned}。`
+      const patches = diffToPatches(text, after).map(p =>
+        text.slice(p.start, p.end).includes('别')
+          ? { ...p, meta: { advisories: [{ severity: 'warn' as const, code: 'neg', message: '否定词改动' }] } }
+          : p,
+      )
+      return { patches }
+    },
+  }
+  const registry = createMorphismRegistry([
+    createSpacedAcronymsDefinition('ws'),
+    createSentenceChunksDefinition(),
+    appendPeriodLlm,
+  ])
+  const ctx = { resolveRef: () => ({ entries: [{ term: 'API', source: 'curated' }] }) }
+
+  const makeSpec = (trailingPunctuation: 'keep' | 'strip-period' | 'strip-all', withLlm = true): PipelineSpec => ({
+    version: 1,
+    nodes: [
+      { id: 'acronyms', morphismId: 'spaced-acronyms', enabled: true, config: { catalogueRef: 'ws' } },
+      { id: 'chunks', morphismId: 'sentence-chunks', enabled: true, config: { minUnits: 8, maxUnits: 48, mergeRepairs: true, trailingPunctuation } },
+      { id: 'llm', morphismId: 'append-llm', enabled: withLlm, config: {} },
+    ],
+  })
+
+  // 1. Single-sentence input WITH period: period deletion attributed to sentence-chunks, advisory preserved on llm.
+  const withPeriod = await runPipeline('然后，然后打开 A P I，先别发。', makeSpec('strip-period'), registry, ctx)
+  assert.equal(withPeriod.output, '打开 API，先发')
+  assert.equal(withPeriod.steps[1].status, 'applied')
+  assert.deepEqual(withPeriod.steps[1].patches.map(p => [withPeriod.steps[1].before.slice(p.start, p.end), p.to]), [['。', '']])
+  assert.ok(withPeriod.steps[2].patches.some(p => p.meta?.advisories?.some(a => a.code === 'neg')))
+  assert.deepEqual(seen.splice(0), ['然后，然后打开 API，先别发'])
+
+  // 2. Single-sentence input WITHOUT period: LLM's appended period is silently stripped; no +。 patch remains.
+  const withoutPeriod = await runPipeline('然后，然后打开 A P I，先别发', makeSpec('strip-period'), registry, ctx)
+  assert.equal(withoutPeriod.output, '打开 API，先发')
+  assert.equal(withoutPeriod.steps[1].status, 'unchanged')
+  assert.ok(!withoutPeriod.steps[2].patches.some(p => p.to?.includes('。')))
+  assert.ok(withoutPeriod.steps[2].patches.some(p => p.meta?.advisories?.some(a => a.code === 'neg')))
+  assert.deepEqual(seen.splice(0), ['然后，然后打开 API，先别发'])
+
+  // 3. Clean input WITHOUT period: LLM only adding period collapses to unchanged ([]).
+  const noopPeriod = await runPipeline('打开 A P I', makeSpec('strip-period'), registry, ctx)
+  assert.equal(noopPeriod.output, '打开 API')
+  assert.equal(noopPeriod.steps[2].status, 'unchanged')
+  assert.deepEqual(noopPeriod.steps[2].patches, [])
+  seen.length = 0
+
+  // 4. Multi-sentence single line keeps internal separator and strips only line-final period.
+  const twoSent = await runPipeline('今天先把接口整理一下。然后发给前端。', makeSpec('strip-period', false), registry, ctx)
+  assert.equal(twoSent.output, '今天先把接口整理一下。然后发给前端')
+
+  // 5. Multi-line prose strips trailing punctuation at the end of each line.
+  const twoLines = await runPipeline('今天先把接口整理一下。\n明天再补充单元测试！', makeSpec('strip-all', false), registry, ctx)
+  assert.equal(twoLines.output, '今天先把接口整理一下\n明天再补充单元测试')
+
+  // 6. Advisories attached to an untouched pure annotation on a trimmed tail move onto the gap deletion.
+  const advisoryTailRegistry = createMorphismRegistry([
+    createSentenceChunksDefinition(),
+    {
+      id: 'tail-adv', label: 'Tail Adv', role: 'rewrite', execution: 'model',
+      schema: { fields: [] }, defaultConfig: {},
+      run(text) {
+        return {
+          patches: [
+            { start: text.length, end: text.length, to: '。' },
+            { start: text.length - 1, end: text.length, meta: { advisories: [{ severity: 'warn', code: 'tail', message: '末尾提醒' }] } },
+          ],
+        }
+      },
+    },
+  ])
+  const tailAdv = await runPipeline('打开 API。', {
+    version: 1,
+    nodes: [
+      { id: 'c', morphismId: 'sentence-chunks', enabled: true, config: { trailingPunctuation: 'strip-period' } },
+      { id: 't', morphismId: 'tail-adv', enabled: true, config: {} },
+    ],
+  }, advisoryTailRegistry)
+  assert.equal(tailAdv.output, '打开 API')
+
+  // 7. chunkMorphism honors trimEndLength equivalently outside runPipeline.
+  const wrapped = chunkMorphism(
+    chunk => ({ patches: [{ start: chunk.length, end: chunk.length, to: '。' }] }),
+    text => segmentSentenceChunks(text, { trailingPunctuation: 'strip-period' }),
+  )
+  const wrappedRes = await wrapped('打开 API。', {})
+  assert.deepEqual(wrappedRes.patches, [{ start: 6, end: 7, to: '', preselect: true }])
 })

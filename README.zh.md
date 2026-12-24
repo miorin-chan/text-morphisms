@@ -103,6 +103,7 @@ console.log(terms.patches[0].to, merged.patches[0].to) // 接口设置 API
 
 注册 `createSentenceChunksDefinition()`（`role: 'segment'`）后，管线会先将正文切分为句级 UTF-16 区间，
 并将过短片段与明确改口句并回前一句，再让后续步骤逐块执行。
+将 `trailingPunctuation` 设为 `'strip-period'` 或 `'strip-all'` 可机械去掉每行末句的句末标点，无需让模型感知。
 在管线外也可直接用 `chunkMorphism(morphism, segmenter)` 包装任意一元算子。
 
 ```ts

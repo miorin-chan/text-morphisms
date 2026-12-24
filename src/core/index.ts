@@ -48,7 +48,9 @@ export {
   createSentenceChunksDefinition,
   segmentSentenceChunks,
   sentenceChunksSegmenter,
+  trailingPunctuationLength,
   type SentenceChunksConfig,
+  type TrailingPunctuationPolicy,
 } from './sentence-chunks.js'
 export type {
   AbortSignalLike,
@@ -87,6 +89,7 @@ export type {
   SchemaVisibleWhen,
   SegmentMorphismDefinition,
   SegmentResult,
+  SegmentSpan,
   SpanErrorCode,
   SpanValidationError,
   StepError,

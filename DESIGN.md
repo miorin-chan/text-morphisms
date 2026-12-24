@@ -209,7 +209,8 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
   随后的 `rewrite` / `validate` 节点按当前分块顺序执行，共享节点级 `timeoutMs` 预算；
   任一分块失败、超时或产出非法补丁时原子跳过或中止。
   成功应用后，内核按每块净长度差前向更新 `activeSpans` 坐标，供再下一节点沿用。
-- **内置 `sentence-chunks` 算子**：默认 `{ minUnits: 8, maxUnits: 48, mergeRepairs: true }`。
+- **内置 `sentence-chunks` 算子**：
+  默认 `{ minUnits: 8, maxUnits: 48, mergeRepairs: true, trailingPunctuation: 'keep' }`。
   1. **跨语种词法计量（`countLexicalUnits`）**：汉字、假名、泰文每字计 1 单位，按空白分隔的词/数字每词计 1 单位，
      标点与空白计 0；围栏代码块与 0 单位行（如 `---`）直接跳过。
   2. **一级断句与行边界**：不跨换行或段落合并。
@@ -222,6 +223,13 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
      后续不足 `minUnits` 的短句优先向前并入前一块（受上限约束，尾句无条件回并）；开启 `mergeRepairs` 时，
      以明确中英文改口词开头的句子（如 `哦不对，`、`不是，`、`说错了`、`Wait, no`、`I mean`、
      `Scratch that`）在不超过 `maxUnits + max(minUnits, ceil(maxUnits * 0.5))` 时向前并入前一句。
+  5. **机械句末标点偏好（`trailingPunctuation`）**：支持 `keep`（默认）、`strip-period`（去掉行末句号 `.`/`。`，
+     保留问号和感叹号）与 `strip-all`（去掉行末 `[。！？；，、!?;,]` 及未受保护的 `.`），
+     跳过省略号、缩写/首字母点、小数/版本号、行内代码与闭合引号/括号。
+     仅作用于每行最后一个分块（单句即该句本身，多句同行时保留句间分隔标点）。
+     分块步直接剔除原文本已有标点，
+     并在下游分块 `rewrite` 步完成后直接裁剪 `Patch[]` 末尾重新加上的标点（不重跑 `diffToPatches`，
+     保留风险警示与溯源），使模型提示词完全无需感知该偏好。
 
 ## 单字符缩写合并（`spaced-acronyms`）
 
@@ -272,7 +280,9 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
 ### 1. 有序管线编排界面（`<PipelineEditor>`）
 
 - 垂直有序的线性轨道，按执行顺序展示算子卡片；支持上移/下移调序、一键启停、删除、从 Registry 添加算子，
-  以及按动态 Schema 渲染的配置表单（`<SchemaConfigForm>`，通过注入 `resolveRefOptions` 渲染 `ref` 字段下拉项）。
+  以及按动态 Schema 渲染的算子子选项表单（`<SchemaConfigForm>`，通过注入 `resolveRefOptions` 渲染 `ref` 字段下拉项）。
+  已启用且有子选项的算子默认展开表单，停用时自动收起；添加 `segment` 算子时若管线中已有模型节点，
+  自动插到首个模型节点之前。
 - 添加菜单只列出仍有名额的算子，全部满额时隐藏。外部更新令当前选择失效时清空选择。
   删除节点会释放名额。
 - 卡片清晰标识「本地确定性 / 模型」与「改写 / 校验」徽章；遇到未注册 `morphismId` 时展示只读占位卡片并保留原始配置。

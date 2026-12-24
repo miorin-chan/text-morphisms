@@ -62,8 +62,17 @@ export interface TextSpan {
   readonly end: number
 }
 
+export interface SegmentSpan extends TextSpan {
+  /**
+   * Optional deterministic hook returning how many trailing UTF-16 code units
+   * should be mechanically stripped from the end of this span's text (at
+   * segmentation time and after any downstream chunked rewrite).
+   */
+  readonly trimEndLength?: (spanText: string) => number
+}
+
 export interface SegmentResult {
-  readonly spans: readonly TextSpan[]
+  readonly spans: readonly SegmentSpan[]
   readonly meta?: readonly PassageMeta[]
 }
 

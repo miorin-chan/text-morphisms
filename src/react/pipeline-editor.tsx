@@ -47,7 +47,7 @@ export function PipelineEditor({
 }: PipelineEditorProps) {
   const { Badge, Button, Select, Switch } = useMorphismsPrimitives()
   const messages = React.useMemo(() => resolveMessages(locale, overrides), [locale, overrides])
-  const [expandedIds, setExpandedIds] = React.useState<ReadonlySet<string>>(() => new Set())
+  const [collapsedIds, setCollapsedIds] = React.useState<ReadonlySet<string>>(() => new Set())
   const [selectedToAdd, setSelectedToAdd] = React.useState('')
 
   const definitions = registry.list().filter(inspectInstances(spec, registry).canAdd)
@@ -68,8 +68,17 @@ export function PipelineEditor({
     updateNodes(next)
   }
 
+  const clearCollapsed = (id: string) => {
+    setCollapsedIds(prev => {
+      if (!prev.has(id)) return prev
+      const next = new Set(prev)
+      next.delete(id)
+      return next
+    })
+  }
+
   const toggleExpand = (id: string) => {
-    setExpandedIds(prev => {
+    setCollapsedIds(prev => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
@@ -79,11 +88,23 @@ export function PipelineEditor({
 
   const addNode = () => {
     if (!selected) return
+    const id = nextNodeId(spec.nodes, selected.id)
     const node: PipelineNodeSpec = {
-      id: nextNodeId(spec.nodes, selected.id),
+      id,
       morphismId: selected.id,
       enabled: true,
       config: { ...defaultConfigForSchema(selected.schema), ...selected.defaultConfig },
+    }
+    clearCollapsed(id)
+    if (selected.role === 'segment') {
+      const modelIdx = spec.nodes.findIndex(item => registry.get(item.morphismId)?.execution === 'model')
+      if (modelIdx >= 0) {
+        const next = [...spec.nodes]
+        next.splice(modelIdx, 0, node)
+        updateNodes(next)
+        setSelectedToAdd('')
+        return
+      }
     }
     updateNodes([...spec.nodes, node])
     setSelectedToAdd('')
@@ -98,7 +119,9 @@ export function PipelineEditor({
           {spec.nodes.map((node, index) => {
             const def = registry.get(node.morphismId)
             const missing = !def
-            const expanded = expandedIds.has(node.id)
+            const hasConfig = Boolean(def && def.schema.fields.length > 0)
+            const canConfigure = hasConfig && node.enabled
+            const expanded = canConfigure && !collapsedIds.has(node.id)
             const validation = def ? validateConfig(def.schema, node.config) : undefined
 
             return (
@@ -130,9 +153,10 @@ export function PipelineEditor({
                       label={`${messages.enabled}: ${def?.label ?? node.morphismId}`}
                       checked={node.enabled}
                       disabled={readOnly}
-                      onChange={enabled =>
+                      onChange={enabled => {
+                        if (enabled) clearCollapsed(node.id)
                         updateNodes(spec.nodes.map((item, i) => i === index ? { ...item, enabled } : item))
-                      }
+                      }}
                     />
                     {!readOnly && (
                       <>
@@ -156,7 +180,7 @@ export function PipelineEditor({
                         </Button>
                       </>
                     )}
-                    {def && def.schema.fields.length > 0 && (
+                    {canConfigure && (
                       <Button size="sm" variant="secondary" onClick={() => toggleExpand(node.id)}>
                         {expanded ? messages.hideConfig : messages.configure}
                       </Button>

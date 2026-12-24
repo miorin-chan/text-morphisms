@@ -108,6 +108,8 @@ Read `pinned` for fixed sentences and call `search(text)` on the current input f
 
 Register `createSentenceChunksDefinition()` (`role: 'segment'`) to split prose into sentence-sized UTF-16 spans
 before downstream rewrites, merging short fragments and explicit self-corrections back into the preceding chunk.
+Set `trailingPunctuation` to `'strip-period'` or `'strip-all'` to omit ending punctuation mechanically
+on each line's final chunk without altering model prompts.
 Use `chunkMorphism(morphism, segmenter)` directly when running outside `PipelineSpec`.
 
 ```ts

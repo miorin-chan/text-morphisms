@@ -12,25 +12,49 @@ import type {
   MorphismContext,
   SegmentMorphismDefinition,
   SegmentResult,
+  SegmentSpan,
   TextSpan,
 } from './types.js'
 
 export const SENTENCE_CHUNKS_ID = 'sentence-chunks'
 
+export type TrailingPunctuationPolicy = 'keep' | 'strip-period' | 'strip-all'
+
 export interface SentenceChunksConfig {
   readonly minUnits: number
   readonly maxUnits: number
   readonly mergeRepairs: boolean
+  readonly trailingPunctuation: TrailingPunctuationPolicy
 }
 
 export const DEFAULT_SENTENCE_CHUNKS_CONFIG: SentenceChunksConfig = {
   minUnits: 8,
   maxUnits: 48,
   mergeRepairs: true,
+  trailingPunctuation: 'keep',
 }
 
 export const SENTENCE_CHUNKS_SCHEMA: ConfigSchema = {
   fields: [
+    {
+      key: 'trailingPunctuation',
+      label: 'Ending punctuation',
+      description: 'Mechanically omit trailing punctuation on the final chunk of each line without altering model prompts.',
+      type: 'enum',
+      default: DEFAULT_SENTENCE_CHUNKS_CONFIG.trailingPunctuation,
+      options: [
+        { value: 'keep', label: 'Keep' },
+        { value: 'strip-period', label: 'Omit period (. / 。)' },
+        { value: 'strip-all', label: 'Omit all ending punctuation' },
+      ],
+    },
+    {
+      key: 'mergeRepairs',
+      label: 'Merge self-corrections',
+      description: 'Keep explicit self-correction sentences attached to the preceding chunk.',
+      type: 'boolean',
+      default: DEFAULT_SENTENCE_CHUNKS_CONFIG.mergeRepairs,
+    },
     {
       key: 'minUnits',
       label: 'Minimum chunk units',
@@ -50,13 +74,6 @@ export const SENTENCE_CHUNKS_SCHEMA: ConfigSchema = {
       min: 4,
       max: 500,
       integer: true,
-    },
-    {
-      key: 'mergeRepairs',
-      label: 'Merge self-corrections',
-      description: 'Keep explicit self-correction sentences attached to the preceding chunk.',
-      type: 'boolean',
-      default: DEFAULT_SENTENCE_CHUNKS_CONFIG.mergeRepairs,
     },
   ],
 }
@@ -430,6 +447,47 @@ function splitOverlongSentence(
   return packed.map(({ start, end }) => ({ start, end }))
 }
 
+const ALL_TRAILING_PUNCT = /[！？；，、!?;,]/u
+const DOTTED_INITIAL_TAIL = /\.[A-Za-z]$/
+
+/**
+ * Return how many trailing UTF-16 code units should be stripped from `spanText`
+ * under `policy`, preserving code spans, ellipses, abbreviations, dotted initials,
+ * decimals/versions, and closing quotes or brackets.
+ */
+export function trailingPunctuationLength(
+  spanText: string,
+  policy: TrailingPunctuationPolicy,
+): number {
+  if (!spanText || policy === 'keep') return 0
+  const codeRanges = findCodeAndUrlRanges(spanText)
+  const inCode = (pos: number) => codeRanges.some(range => pos >= range.start && pos < range.end)
+  let end = spanText.length
+
+  while (end > 0) {
+    const pos = end - 1
+    if (inCode(pos)) break
+    const ch = spanText[pos]
+    if (ch === '。') {
+      end--
+      continue
+    }
+    if (ch === '.') {
+      if (isProtectedDot(spanText, pos) || DOTTED_INITIAL_TAIL.test(spanText.slice(0, pos))) break
+      end--
+      continue
+    }
+    if (policy === 'strip-all' && ALL_TRAILING_PUNCT.test(ch)) {
+      end--
+      continue
+    }
+    break
+  }
+
+  const removeLen = spanText.length - end
+  return removeLen > 0 && removeLen < spanText.length ? removeLen : 0
+}
+
 /**
  * Segment `text` into sentence-sized UTF-16 spans with short-fragment and
  * explicit self-correction backward merging.
@@ -437,15 +495,16 @@ function splitOverlongSentence(
 export function segmentSentenceChunks(
   text: string,
   config?: Partial<SentenceChunksConfig>,
-): readonly TextSpan[] {
+): readonly SegmentSpan[] {
   if (!text) return []
   const minUnits = config?.minUnits ?? DEFAULT_SENTENCE_CHUNKS_CONFIG.minUnits
   const maxUnits = config?.maxUnits ?? DEFAULT_SENTENCE_CHUNKS_CONFIG.maxUnits
   const mergeRepairs = config?.mergeRepairs ?? DEFAULT_SENTENCE_CHUNKS_CONFIG.mergeRepairs
+  const trailingPunctuation = config?.trailingPunctuation ?? DEFAULT_SENTENCE_CHUNKS_CONFIG.trailingPunctuation
   const effectiveMax = Math.max(minUnits, maxUnits)
   const repairCeiling = effectiveMax + Math.max(minUnits, Math.ceil(effectiveMax * 0.5))
 
-  const result: TextSpan[] = []
+  const result: SegmentSpan[] = []
 
   for (const lineSpan of iterProseLines(text)) {
     const line = text.slice(lineSpan.start, lineSpan.end)
@@ -492,9 +551,16 @@ export function segmentSentenceChunks(
       }
     }
 
-    for (const chunk of merged) {
+    for (let j = 0; j < merged.length; j++) {
+      const chunk = merged[j]
       const trimmed = trimSpan(text, lineSpan.start + chunk.start, lineSpan.start + chunk.end)
-      if (trimmed) result.push(trimmed)
+      if (!trimmed) continue
+      const isLineEnd = j === merged.length - 1
+      result.push(
+        isLineEnd && trailingPunctuation !== 'keep'
+          ? { ...trimmed, trimEndLength: slice => trailingPunctuationLength(slice, trailingPunctuation) }
+          : trimmed,
+      )
     }
   }
 
