@@ -2,8 +2,8 @@
 
 [English](README.md) | 中文
 
-零运行时依赖的一元线性函数式文本改写算子库：包含纯函数管线执行器、分块组合子、词级 `diffToPatches`、
-支持复合块分步回退的 headless 审阅状态机、声明式动态 Schema、内置 `spaced-acronyms` 与 `sentence-chunks` 算子，
+零运行时依赖的一元线性函数式文本改写算子库：包含纯函数管线执行器、分块提升组合子、词级 `diffToPatches`、
+支持复合块分步回退的 headless 审阅状态机、声明式动态 Schema、内置 `spaced-acronyms` 算子，
 以及可插拔原语的同构 React 编排与审阅界面。
 
 ## 导出子路径
@@ -99,19 +99,17 @@ console.log(terms.patches[0].to, merged.patches[0].to) // 接口设置 API
 同一入口的 `exampleReferences(global, workspace, excluded)` 提供例句视图。
 读取 `pinned` 获取固定句，调用 `search(text)` 按当前输入检索相关例句。
 
-## 把长段拆成短句并回并改口
+## 在外部区间上提升单个算子
 
-注册 `createSentenceChunksDefinition()`（`role: 'segment'`）后，管线会先将正文切分为句级 UTF-16 区间，
-并将过短片段与明确改口句并回前一句，再让后续步骤逐块执行。
-将 `trailingPunctuation` 设为 `'strip-period'` 或 `'strip-all'` 可机械去掉每行末句的句末标点，无需让模型感知。
-在管线外也可直接用 `chunkMorphism(morphism, segmenter)` 包装任意一元算子。
+当单个有界上下文算子需要按调用方给出的区间列表逐块执行时，
+用 `chunkMorphism(morphism, selectSpans)` 将其包装为普通一元算子，结果补丁会自动抬升回全文坐标并保持管线纯函数闭合。
 
 ```ts
-import { chunkMorphism, segmentSentenceChunks } from '@miorin/text-morphisms'
+import { chunkMorphism } from '@miorin/text-morphisms'
 
 const perChunk = chunkMorphism(
   text => ({ patches: [{ start: 0, end: 0, to: '> ' }] }),
-  text => segmentSentenceChunks(text, { minUnits: 8, maxUnits: 48, mergeRepairs: true }),
+  text => [{ start: 0, end: text.length }],
 )
 ```
 

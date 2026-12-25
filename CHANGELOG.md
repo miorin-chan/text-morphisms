@@ -4,6 +4,9 @@ All notable changes to `@miorin/text-morphisms` are documented in this file.
 
 ## Unreleased
 
+- Keep morphisms strictly unary (`Text -> Patch[]`): remove the unreleased `role: 'segment'` branch,
+  `sentence-chunks` built-in node, `SegmentSpan.trimEndLength`, and implicit `activeSpans` state from `runPipeline`,
+  leaving `chunkMorphism(morphism, selectSpans)` and `validateSpans` as pure helpers.
 - Move reorder and remove in `PipelineEditor` into a per-step menu, and add a step with a single choice.
   Hosts can supply both menus through the new `ActionMenu` primitive.
 - Commit number and text options when editing ends instead of on every keystroke, through `onCommit` on `Input`.

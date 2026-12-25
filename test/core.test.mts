@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import {
   applyPatches,
   buildReviewState,
+  chunkMorphism,
   createMorphismRegistry,
   createSpacedAcronymsDefinition,
   defaultConfigForSchema,
@@ -20,6 +21,7 @@ import {
   validatePatches,
   validatePipelineSpec,
   validateRegisteredPipeline,
+  validateSpans,
   type ConfigSchema,
   type MorphismDefinition,
   type PipelineSpec,
@@ -584,4 +586,46 @@ test('parseNumberInput keeps typed numbers inside the field bounds and rejects o
   assert.deepEqual(['60', '2', '9999', '48.6'].map(raw => parseNumberInput(units, raw)), [60, 4, 500, 49])
   assert.equal(parseNumberInput({ min: 0.5, max: 15 }, '2.5'), 2.5)
   for (const raw of ['', '  ', '-', 'abc', 'Infinity']) assert.equal(parseNumberInput(units, raw), undefined)
+})
+
+test('validateSpans rejects invalid bounds, overlaps, and surrogate splits while accepting adjacent spans', () => {
+  assert.deepEqual(validateSpans('hello world', [{ start: 0, end: 5 }, { start: 5, end: 11 }]), {
+    ok: true,
+    spans: [{ start: 0, end: 5 }, { start: 5, end: 11 }],
+  })
+  assert.equal(validateSpans('abc', [{ start: 1, end: 1 }]).ok, false)
+  assert.equal(validateSpans('abc', [{ start: 2, end: 1 }]).ok, false)
+  assert.equal(validateSpans('abc', [{ start: 0, end: 4 }]).ok, false)
+  assert.equal(validateSpans('abcdef', [{ start: 0, end: 4 }, { start: 3, end: 6 }]).ok, false)
+  assert.equal(validateSpans('😀ok', [{ start: 0, end: 1 }]).ok, false)
+})
+
+test('chunkMorphism lifts patches across spans, coalesces boundary zero-width insertions, and respects abort', async () => {
+  const prefixEach = chunkMorphism(
+    (chunk) => ({
+      patches: [{ start: 0, end: 0, to: '[' }, { start: chunk.length, end: chunk.length, to: ']' }],
+      meta: [{ severity: 'info', message: chunk }],
+    }),
+    () => [{ start: 0, end: 3 }, { start: 3, end: 6 }],
+  )
+  const res = await prefixEach('abcdef', {})
+  assert.equal(applyPatches('abcdef', res.patches), '[abc][def]')
+  assert.equal(res.meta?.length, 2)
+
+  // Empty span list is a pure no-op.
+  const noop = await chunkMorphism(() => { throw new Error('must not run') }, () => [])('abc', {})
+  assert.deepEqual(noop, { patches: [] })
+
+  // Invalid spans reject explicitly.
+  await assert.rejects(async () => chunkMorphism(() => ({ patches: [] }), () => [{ start: 2, end: 1 }])('abc', {}), /Invalid spans/)
+
+  // Abort stops before invoking subsequent chunks.
+  let seen = 0
+  const ac = new AbortController()
+  const aborting = chunkMorphism(
+    () => { seen++; ac.abort(); return { patches: [] } },
+    () => [{ start: 0, end: 3 }, { start: 3, end: 6 }],
+  )
+  await assert.rejects(async () => aborting('abcdef', {}, { signal: ac.signal }), /abort/i)
+  assert.equal(seen, 1)
 })

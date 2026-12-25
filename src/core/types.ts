@@ -62,27 +62,7 @@ export interface TextSpan {
   readonly end: number
 }
 
-export interface SegmentSpan extends TextSpan {
-  /**
-   * Optional deterministic hook returning how many trailing UTF-16 code units
-   * should be mechanically stripped from the end of this span's text (at
-   * segmentation time and after any downstream chunked rewrite).
-   */
-  readonly trimEndLength?: (spanText: string) => number
-}
-
-export interface SegmentResult {
-  readonly spans: readonly SegmentSpan[]
-  readonly meta?: readonly PassageMeta[]
-}
-
-export type TextSegmenter<Config = unknown> = (
-  text: string,
-  config: Config,
-  ctx?: MorphismContext,
-) => SegmentResult | Promise<SegmentResult>
-
-export type MorphismRole = 'rewrite' | 'validate' | 'segment'
+export type MorphismRole = 'rewrite' | 'validate'
 export type MorphismExecution = 'local-deterministic' | 'model' | 'async'
 
 export interface SchemaVisibleWhen {
@@ -153,30 +133,18 @@ export interface ValidationIssue {
   readonly params?: Readonly<Record<string, string | number | boolean>>
 }
 
-interface MorphismDefinitionBase<Config = Record<string, unknown>> {
+export interface MorphismDefinition<Config = Record<string, unknown>> {
   readonly id: string
   readonly label: string
   readonly description?: string
+  readonly role: MorphismRole
   readonly execution: MorphismExecution
   /** Maximum number of nodes of this kind, including disabled nodes. Omit for unlimited reuse. */
   readonly maxInstances?: number
   readonly schema: ConfigSchema
   readonly defaultConfig: Config
-}
-
-export interface PatchMorphismDefinition<Config = Record<string, unknown>> extends MorphismDefinitionBase<Config> {
-  readonly role: 'rewrite' | 'validate'
   readonly run: TextMorphism<Config>
 }
-
-export interface SegmentMorphismDefinition<Config = Record<string, unknown>> extends MorphismDefinitionBase<Config> {
-  readonly role: 'segment'
-  readonly run: TextSegmenter<Config>
-}
-
-export type MorphismDefinition<Config = Record<string, unknown>> =
-  | PatchMorphismDefinition<Config>
-  | SegmentMorphismDefinition<Config>
 
 export type NodeErrorPolicy = 'skip' | 'abort'
 
@@ -232,7 +200,6 @@ export type StepStatus =
   | 'missing'
   | 'invalid-config'
   | 'invalid-patches'
-  | 'invalid-spans'
   | 'timeout'
   | 'cancelled'
   | 'error'
@@ -250,10 +217,8 @@ export interface StepTrace {
   readonly after: string
   readonly patches: readonly Patch[]
   readonly meta: readonly PassageMeta[]
-  readonly segments?: readonly TextSpan[]
   readonly issues?: readonly ValidationIssue[]
   readonly patchErrors?: readonly PatchValidationError[]
-  readonly spanErrors?: readonly SpanValidationError[]
   readonly error?: StepError
   readonly durationMs: number
 }

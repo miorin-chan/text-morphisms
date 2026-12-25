@@ -18,7 +18,6 @@ export interface MorphismsMessages {
   readonly selectPlaceholder: string
   readonly roleRewrite: string
   readonly roleValidate: string
-  readonly roleSegment: string
   readonly execLocal: string
   readonly execModel: string
   readonly execAsync: string
@@ -60,7 +59,6 @@ export const MESSAGES_EN: MorphismsMessages = {
   selectPlaceholder: 'Select...',
   roleRewrite: 'Rewrite',
   roleValidate: 'Validate',
-  roleSegment: 'Segment',
   execLocal: 'Local deterministic',
   execModel: 'Model',
   execAsync: 'Async',
@@ -102,7 +100,6 @@ export const MESSAGES_ZH: MorphismsMessages = {
   selectPlaceholder: '请选择…',
   roleRewrite: '改写',
   roleValidate: '校验',
-  roleSegment: '分块',
   execLocal: '本地确定性',
   execModel: '模型调用',
   execAsync: '异步',
@@ -143,9 +140,7 @@ export const formatMessage = (
   vars ? template.replace(/\{(\w+)\}/g, (m, k: string) => k in vars ? String(vars[k]) : m) : template
 
 export const roleLabel = (role: MorphismRole, messages: MorphismsMessages): string =>
-  role === 'rewrite' ? messages.roleRewrite
-  : role === 'segment' ? messages.roleSegment
-  : messages.roleValidate
+  role === 'rewrite' ? messages.roleRewrite : messages.roleValidate
 
 export const executionLabel = (execution: MorphismExecution, messages: MorphismsMessages): string =>
   execution === 'local-deterministic' ? messages.execLocal

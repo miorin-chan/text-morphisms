@@ -2,9 +2,9 @@
 
 English | [中文](README.zh.md)
 
-Functional unary text-rewriting morphism pipeline, segmenter combinators, declarative dynamic schema,
-headless step-reversible review state machine, built-in `spaced-acronyms` and `sentence-chunks` morphisms,
-and isomorphic React editor and review UI.
+Functional unary text-rewriting morphism pipeline, chunk-lifting combinator,
+declarative dynamic schema, headless step-reversible review state machine,
+built-in `spaced-acronyms` morphism, and isomorphic React editor and review UI.
 Ships ES modules and TypeScript declarations with zero runtime dependencies.
 
 ## Entry points
@@ -104,20 +104,17 @@ After an upstream step changes the text, resolve the scan against the new input.
 For sentence examples, call `exampleReferences(global, workspace, excluded)` from the same entry point.
 Read `pinned` for fixed sentences and call `search(text)` on the current input for related sentences.
 
-## Chunk long passages into short sentences
+## Lift a morphism across external spans
 
-Register `createSentenceChunksDefinition()` (`role: 'segment'`) to split prose into sentence-sized UTF-16 spans
-before downstream rewrites, merging short fragments and explicit self-corrections back into the preceding chunk.
-Set `trailingPunctuation` to `'strip-period'` or `'strip-all'` to omit ending punctuation mechanically
-on each line's final chunk without altering model prompts.
-Use `chunkMorphism(morphism, segmenter)` directly when running outside `PipelineSpec`.
+Use `chunkMorphism(morphism, selectSpans)` to run a bounded-context unary morphism
+across non-overlapping UTF-16 spans supplied by the caller and lift patches back onto full-text coordinates.
 
 ```ts
-import { chunkMorphism, segmentSentenceChunks } from '@miorin/text-morphisms'
+import { chunkMorphism } from '@miorin/text-morphisms'
 
 const perChunk = chunkMorphism(
   text => ({ patches: [{ start: 0, end: 0, to: '> ' }] }),
-  text => segmentSentenceChunks(text, { minUnits: 8, maxUnits: 48, mergeRepairs: true }),
+  text => [{ start: 0, end: text.length }],
 )
 ```
 

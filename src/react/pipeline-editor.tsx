@@ -95,11 +95,7 @@ export function PipelineEditor({
       config: { ...defaultConfigForSchema(def.schema), ...def.defaultConfig },
     }
     clearCollapsed(id)
-    const modelIndex = def.role === 'segment'
-      ? spec.nodes.findIndex(item => registry.get(item.morphismId)?.execution === 'model')
-      : -1
-    const at = modelIndex < 0 ? spec.nodes.length : modelIndex
-    updateNodes([...spec.nodes.slice(0, at), node, ...spec.nodes.slice(at)])
+    updateNodes([...spec.nodes, node])
   }
 
   const runAction = (index: number, action: string) => {

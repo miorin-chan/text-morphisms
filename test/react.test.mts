@@ -8,7 +8,6 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import {
   buildReviewState,
   createMorphismRegistry,
-  createSentenceChunksDefinition,
   createSpacedAcronymsDefinition,
   diffToPatches,
   renderReviewedText,
@@ -114,14 +113,23 @@ function walkFiles(dir: string): string[] {
   return out
 }
 
-test('PipelineEditor renders ordered track, badges, and read-only placeholder for unregistered morphisms', () => {
-  const registry = createMorphismRegistry([createSpacedAcronymsDefinition('default'), createSentenceChunksDefinition()])
+test('PipelineEditor renders ordered track, badges, expanded config forms, and read-only placeholder for unregistered morphisms', () => {
+  const customPass: MorphismDefinition<{ readonly strict: boolean }> = {
+    id: 'custom-pass',
+    label: 'Custom pass',
+    role: 'validate',
+    execution: 'local-deterministic',
+    schema: { fields: [{ key: 'strict', type: 'boolean', label: 'Strict mode', default: true }] },
+    defaultConfig: { strict: true },
+    run: () => ({ patches: [] }),
+  }
+  const registry = createMorphismRegistry([createSpacedAcronymsDefinition('default'), customPass])
   const spec: PipelineSpec = {
     version: 1,
     nodes: [
       { id: 'n1', morphismId: 'spaced-acronyms', enabled: true, config: { catalogueRef: 'default', preselect: true } },
       { id: 'n2', morphismId: 'unknown-plugin-pass', enabled: true, config: { secretFlag: 42 } },
-      { id: 'n3', morphismId: 'sentence-chunks', enabled: true, config: { minUnits: 8, maxUnits: 48, mergeRepairs: true } },
+      { id: 'n3', morphismId: 'custom-pass', enabled: true, config: { strict: true } },
     ],
   }
 
@@ -137,13 +145,10 @@ test('PipelineEditor renders ordered track, badges, and read-only placeholder fo
   assert.match(html, /Spaced acronyms/)
   assert.match(html, /本地确定性/)
   assert.match(html, /改写/)
-  assert.match(html, /Sentence chunks/)
-  assert.match(html, /分块/)
+  assert.match(html, /Custom pass/)
+  assert.match(html, /校验/)
   // Enabled nodes with schema fields expand sub-options by default; disabled nodes hide them.
-  assert.match(html, /Ending punctuation/)
-  assert.match(html, /Minimum chunk units/)
-  assert.match(html, /Maximum chunk units/)
-  assert.match(html, /Merge self-corrections/)
+  assert.match(html, /Strict mode/)
   // Unregistered morphism rendered as read-only placeholder preserving original JSON config.
   assert.match(html, /data-missing="true"/)
   assert.match(html, /未注册算子: unknown-plugin-pass/)
@@ -157,16 +162,16 @@ test('PipelineEditor renders ordered track, badges, and read-only placeholder fo
       onChange: () => {},
     }),
   )
-  assert.match(disabledHtml, /Segment/)
-  assert.doesNotMatch(disabledHtml, /Ending punctuation/)
+  assert.match(disabledHtml, /Validate/)
+  assert.doesNotMatch(disabledHtml, /Strict mode/)
   assert.doesNotMatch(disabledHtml, /tm-schema-form/)
 
-  // Adding a segment morphism inserts it immediately before the first model node.
+  // Adding a morphism appends it at the end of the pipeline.
   const modelDef: MorphismDefinition = {
     id: 'model', label: 'Model', role: 'rewrite', execution: 'model', maxInstances: 1,
     schema: { fields: [] }, defaultConfig: {}, run: () => ({ patches: [] }),
   }
-  const addRegistry = createMorphismRegistry([createSpacedAcronymsDefinition('default'), createSentenceChunksDefinition(), modelDef])
+  const addRegistry = createMorphismRegistry([createSpacedAcronymsDefinition('default'), customPass, modelDef])
   let updated: PipelineSpec = {
     version: 1,
     nodes: [
@@ -187,8 +192,8 @@ test('PipelineEditor renders ordered track, badges, and read-only placeholder fo
   )
   const add = menus.find(menu => menu.kind === 'add')
   assert.equal(add?.label, 'Add pass')
-  add.onSelect('sentence-chunks')
-  assert.deepEqual(updated.nodes.map(node => node.morphismId), ['spaced-acronyms', 'sentence-chunks', 'model'])
+  add.onSelect('custom-pass')
+  assert.deepEqual(updated.nodes.map(node => node.morphismId), ['spaced-acronyms', 'model', 'custom-pass'])
 })
 
 test('SchemaConfigForm respects pure-data visibleWhen and formats localized validation errors', () => {
