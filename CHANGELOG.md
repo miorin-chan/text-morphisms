@@ -2,8 +2,12 @@
 
 All notable changes to `@miorin/text-morphisms` are documented in this file.
 
-## Unreleased
+## 0.1.0 - 2026-12-26
 
+- Initial release with unary linear functional morphism pipeline (`runPipeline`, `validatePatches`,
+  `applyPatches`), word-level `diffToPatches`, declarative dynamic `ConfigSchema` & `MorphismRegistry`,
+  headless step-reversible review state machine (`buildReviewState`), built-in `spaced-acronyms` morphism,
+  and isomorphic React `<PipelineEditor>`, `<SchemaConfigForm>`, and `<RewriteReview>`.
 - Keep morphisms strictly unary (`Text -> Patch[]`): remove the unreleased `role: 'segment'` branch,
   `sentence-chunks` built-in node, `SegmentSpan.trimEndLength`, and implicit `activeSpans` state from `runPipeline`,
   leaving `chunkMorphism(morphism, selectSpans)` and `validateSpans` as pure helpers.
@@ -18,10 +22,3 @@ All notable changes to `@miorin/text-morphisms` are documented in this file.
 - Resolve `spaced-acronyms` against the `active` catalogue by default and respect glossary spans on each input.
   Move `extraAcronyms` and `disabledAcronyms` out of node configuration.
   Supply them through the catalogue instead.
-
-## 0.1.0 - 2026-12-23
-
-- Initial release with unary linear functional morphism pipeline (`runPipeline`, `validatePatches`,
-  `applyPatches`), word-level `diffToPatches`, declarative dynamic `ConfigSchema` & `MorphismRegistry`,
-  headless step-reversible review state machine (`buildReviewState`), built-in `spaced-acronyms` morphism,
-  and isomorphic React `<PipelineEditor>`, `<SchemaConfigForm>`, and `<RewriteReview>`.

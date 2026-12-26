@@ -61,7 +61,7 @@
     "check": "npm run build && npm run typecheck && npm run test:unit && node scripts/build.mts --check"
   },
   "devDependencies": {
-    "@miorin/cs-ai-acronyms": "link:../cs-ai-acronyms",
+    "@miorin/cs-ai-acronyms": "0.1.0",
     "@types/node": "22.20.5",
     "@types/react": "19.3.3",
     "react": "19.3.1",
