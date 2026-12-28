@@ -225,7 +225,7 @@ export const MORPHISMS_DEFAULT_CSS = `
 .tm-field-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
 .tm-field-control{flex:none;max-width:100%}
 .tm-field-error{color:#c92a2a;font-size:12px}
-.tm-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:500;border:1px solid color-mix(in srgb,currentColor 20%,transparent)}
+.tm-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;corner-shape:round;font-size:11px;font-weight:500;border:1px solid color-mix(in srgb,currentColor 20%,transparent)}
 .tm-badge--warn{color:#b45309;border-color:currentColor}
 .tm-review-inline{padding:10px 12px;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);line-height:1.6;white-space:pre-wrap}
 .tm-review-edit{border-radius:4px;padding:0 3px;cursor:pointer;border:1px solid color-mix(in srgb,#16a34a 45%,transparent);background:color-mix(in srgb,#16a34a 14%,transparent)}

@@ -19,6 +19,7 @@ import {
   type PipelineSpec,
 } from '../dist/core/index.js'
 import {
+  MORPHISMS_DEFAULT_CSS,
   MorphismsPrimitivesProvider,
   PipelineEditor,
   RewriteReview,
@@ -314,4 +315,11 @@ test('built dist maintains zero runtime dependencies, zero DSH references, and z
       assert.doesNotMatch(content, /from ['"]react['"]/, `React leaked into core file ${file}`)
     }
   }
+})
+
+test('default badge pill opts out of host smooth corner-shape', () => {
+  const badgeRule = MORPHISMS_DEFAULT_CSS.match(/\.tm-badge\{([^}]*)\}/)
+  assert.ok(badgeRule, 'expected .tm-badge rule in MORPHISMS_DEFAULT_CSS')
+  assert.match(badgeRule[1], /border-radius:\s*999px/)
+  assert.match(badgeRule[1], /corner-shape:\s*round/)
 })
