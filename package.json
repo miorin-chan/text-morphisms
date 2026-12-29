@@ -1,7 +1,7 @@
 {
   "name": "@miorin/text-morphisms",
   "version": "0.1.0",
-  "description": "Functional unary text-rewriting morphism pipeline, declarative dynamic schema, headless step-reversible review state, built-in spaced-acronyms pass, and isomorphic React editor/review UI.",
+  "description": "Functional unary text-rewriting morphism pipeline, declarative dynamic schema, headless step-reversible review state, built-in spaced-acronyms and chinese-numerals passes, and isomorphic React editor/review UI.",
   "license": "MIT",
   "type": "module",
   "keywords": [
@@ -11,6 +11,7 @@
     "patches",
     "diff",
     "acronyms",
+    "numerals",
     "react",
     "typescript"
   ],

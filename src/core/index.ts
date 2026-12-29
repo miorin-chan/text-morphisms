@@ -1,3 +1,13 @@
+export {
+  CHINESE_NUMERALS_ID,
+  CHINESE_NUMERALS_SCHEMA,
+  chineseNumeralsMorphism,
+  createChineseNumeralsDefinition,
+  matchChineseNumerals,
+  normalizeChineseNumeral,
+  type ChineseNumeralsConfig,
+  type MatchChineseNumeralsOptions,
+} from './chinese-numerals.js'
 export { diffToPatches, type DiffToPatchesOptions } from './diff.js'
 export {
   applyPatches,

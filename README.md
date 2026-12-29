@@ -3,8 +3,8 @@
 English | [中文](README.zh.md)
 
 Functional unary text-rewriting morphism pipeline, chunk-lifting combinator,
-declarative dynamic schema, headless step-reversible review state machine,
-built-in `spaced-acronyms` morphism, and isomorphic React editor and review UI.
+declarative dynamic schema, headless step-reversible review state machine, built-in `spaced-acronyms`
+and `chinese-numerals` morphisms, and isomorphic React editor and review UI.
 Ships ES modules and TypeScript declarations with zero runtime dependencies.
 
 ## Entry points
@@ -103,6 +103,13 @@ After an upstream step changes the text, resolve the scan against the new input.
 
 For sentence examples, call `exampleReferences(global, workspace, excluded)` from the same entry point.
 Read `pinned` for fixed sentences and call `search(text)` on the current input for related sentences.
+
+## Built-in Chinese numeral pass
+
+`createChineseNumeralsDefinition()` converts exact compound integers, serial digit runs (`四零六零 → 4060`),
+decimals/versions, and percentages/per-milles locally while preserving single characters,
+idioms, approximations, colloquial shorthand, and clock times.
+`normalizeChineseNumeral(raw)` exposes the same strict value normalizer for downstream change checks.
 
 ## Lift a morphism across external spans
 

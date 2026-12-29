@@ -5,6 +5,7 @@
  * Pure local deterministic rewrite morphism (zero LLM calls, zero network, zero runtime deps).
  */
 
+import { protectedEndAt, scanProtectedSpans } from './protected-spans.js'
 import type { ConfigSchema, MorphismContext, MorphismDefinition, MorphismResult, Patch } from './types.js'
 
 export interface AcronymEntryLike {
@@ -41,9 +42,6 @@ const ASCII_WORD_CHAR = /^[A-Za-z0-9_]$/
 const SINGLE_HSPACE = /^\p{Zs}$/u
 const OPERATOR_CHAR = /^[=+<>|&{}]$/
 const CLAUSE_BREAK = /[，。！？；：、,.!?;:\r\n\ufffc]/u
-const BOUNDARY_PUNCT = /[\s，。！？；：、（）「」『』“”‘’\[\]()\ufffc]/
-const URL_TOKEN = /^(?:https?|file):\/\/[^\s，。！？；：、（）「」『』“”‘’\[\]()\ufffc]+/i
-const PATH_TOKEN = /^[/\\@][^\s，。！？；：、（）「」『』“”‘’\[\]()\ufffc]+/
 const LEFT_CONTEXT_GUARD = /(?:选项|坐标|按键|快捷键|变量|字母表|分别|依次|逐个|逐一|按顺序)/u
 const RIGHT_CONTEXT_GUARD = /(?:分别|依次|逐个|逐一|(?:这|那|两|三|四|五)个(?:选项|字母|按键|变量|坐标|版本|方案))/u
 const KEEP_SPACE_GUARD = /(?:保留空格|用空格|加空格|分开写|空格(?:隔开|分开|分隔)|不要连写|别连写)/u
@@ -92,65 +90,6 @@ export function compileAcronymCatalogue(catalogue: AcronymCatalogueLike): Compil
   const compiled: CompiledAcronymCatalogue = { root }
   compileCache.set(catalogue, compiled)
   return compiled
-}
-
-function scanProtectedSpans(text: string): readonly (readonly [number, number])[] {
-  const spans: [number, number][] = []
-  let i = 0
-  while (i < text.length) {
-    const rest = text.slice(i)
-    if (i === 0 || text[i - 1] === '\n') {
-      const fence = /^ {0,3}(`{3,}|~{3,})/.exec(rest)
-      if (fence) {
-        const closeRe = new RegExp(`^ {0,3}${fence[1][0]}{${fence[1].length},}[ \\t]*$`)
-        let cursor = text.indexOf('\n', i)
-        if (cursor < 0) { spans.push([i, text.length]); break }
-        cursor++
-        while (cursor < text.length) {
-          const end = text.indexOf('\n', cursor)
-          const line = text.slice(cursor, end < 0 ? text.length : end).replace(/\r$/, '')
-          cursor = end < 0 ? text.length : end + 1
-          if (closeRe.test(line)) break
-        }
-        spans.push([i, cursor])
-        i = cursor
-        continue
-      }
-    }
-    if (text[i] === '`') {
-      let ticks = 0
-      while (text[i + ticks] === '`') ticks++
-      const opener = '`'.repeat(ticks)
-      let search = i + ticks
-      let close = -1
-      while ((search = text.indexOf(opener, search)) >= 0) {
-        if (text[search - 1] !== '`' && text[search + ticks] !== '`' && !/\n\s*\n/.test(text.slice(i + ticks, search))) {
-          close = search + ticks
-          break
-        }
-        search++
-      }
-      if (close > 0) { spans.push([i, close]); i = close; continue }
-      i += ticks
-      continue
-    }
-    const url = URL_TOKEN.exec(rest)
-    if (url) { spans.push([i, i + url[0].length]); i += url[0].length; continue }
-    if ((text[i] === '/' || text[i] === '\\' || text[i] === '@') && (i === 0 || BOUNDARY_PUNCT.test(text[i - 1]))) {
-      const path = PATH_TOKEN.exec(rest)
-      if (path) { spans.push([i, i + path[0].length]); i += path[0].length; continue }
-    }
-    i++
-  }
-  return spans
-}
-
-function protectedEndAt(spans: readonly (readonly [number, number])[], pos: number): number {
-  for (const [start, end] of spans) {
-    if (pos < start) return -1
-    if (pos < end) return end
-  }
-  return -1
 }
 
 function isStandaloneAlnumAt(text: string, pos: number): boolean {

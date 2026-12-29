@@ -3,7 +3,7 @@
 [English](README.md) | 中文
 
 零运行时依赖的一元线性函数式文本改写算子库：包含纯函数管线执行器、分块提升组合子、词级 `diffToPatches`、
-支持复合块分步回退的 headless 审阅状态机、声明式动态 Schema、内置 `spaced-acronyms` 算子，
+支持复合块分步回退的 headless 审阅状态机、声明式动态 Schema、内置 `spaced-acronyms` 与 `chinese-numerals` 算子，
 以及可插拔原语的同构 React 编排与审阅界面。
 
 ## 导出子路径
@@ -98,6 +98,12 @@ console.log(terms.patches[0].to, merged.patches[0].to) // 接口设置 API
 
 同一入口的 `exampleReferences(global, workspace, excluded)` 提供例句视图。
 读取 `pinned` 获取固定句，调用 `search(text)` 按当前输入检索相关例句。
+
+## 内置中文数字转写算子
+
+`createChineseNumeralsDefinition()` 在本地精确转换复合整数、连读单汉字数字（如 `四零六零 → 4060`）、
+小数/版本号与百分/千分数，同时保留自然单字、成语、概数、口语省略与钟点时刻。
+导出的 `normalizeChineseNumeral(raw)` 可供下游变更校验器复用严格数值等价判定。
 
 ## 在外部区间上提升单个算子
 
