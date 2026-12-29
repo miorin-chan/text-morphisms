@@ -2,6 +2,13 @@
 
 All notable changes to `@miorin/text-morphisms` are documented in this file.
 
+## 0.1.1 — 2026-12-29
+
+- Added deterministic Chinese-numerals rewrite morphism with support for mixed Arabic-Chinese decimals,
+  versions, and percentages.
+- Opted badge pills out of the host smooth `corner-shape`.
+- Synced the unified package build template and common `.gitignore` rules.
+
 ## 0.1.0 - 2026-12-26
 
 - Initial release with unary linear functional morphism pipeline (`runPipeline`, `validatePatches`,
