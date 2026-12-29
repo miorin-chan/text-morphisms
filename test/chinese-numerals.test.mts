@@ -84,6 +84,40 @@ test('converts exact compound integers, serial digit runs, decimals, versions, p
   ])
 })
 
+test('rewrites common spoken aspect ratios as single reviewable edits', () => {
+  const cases = [
+    ['四比三啊、16比九啊', '4:3啊、16:9啊'],
+    ['一比一还原，选四比三还是十六比九？', '1:1还原，选4:3还是16:9？'],
+    ['对比四比三和九比十六，四比三比较合适', '对比4:3和9:16，4:3比较合适'],
+    ['横屏十六比九，竖屏九比16', '横屏16:9，竖屏9:16'],
+    ['裁成 3 比 4 或一比一', '裁成 3:4 或1:1'],
+    ['三比二、二比三、四比五、五比四', '3:2、2:3、4:5、5:4'],
+    ['二比一、一比二、16比10、十比十六', '2:1、1:2、16:10、10:16'],
+    ['二十一比九和32比9', '21:9和32:9'],
+  ]
+  for (const [input, expected] of cases) {
+    assert.equal(apply(input), expected, input)
+    assert.deepEqual(matchChineseNumerals(expected), [])
+  }
+  assert.deepEqual(matchChineseNumerals('改成十六比九吧', { preselect: false }), [
+    { start: 2, end: 6, to: '16:9', preselect: false, meta: { source: CHINESE_NUMERALS_ID, ruleKey: '十六比九' } },
+  ])
+  assert.equal(normalizeChineseNumeral('16比九'), '16:9')
+  assert.equal(normalizeChineseNumeral('四比三大'), undefined)
+  assert.equal(normalizeChineseNumeral('七比六'), undefined)
+})
+
+test('keeps comparisons, longer expressions and protected text out of aspect ratios', () => {
+  for (const input of [
+    '四比三大一', '3比4小', '方案四比三更好', '周四比三天前冷', '一比一个强', '七比六',
+    '三四比三', '104比3', '四比30', '四比三比二', '四 比 三 比 二', '4比3.5', '4 比 3 还要大',
+    'foo_4比3_bar', '用 `16比九` 和 https://example.com/四比三',
+  ]) {
+    assert.equal(apply(input), input, input)
+  }
+  assert.equal(apply('四比三点五小，百分之四比三高'), '四比3.5小，4%比三高')
+})
+
 test('preserves single chars, bare multipliers, idioms, approximations, colloquial shorthand, clock times, festivals, and protected spans', () => {
   const unchanged: readonly string[] = [
     '看一看',

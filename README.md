@@ -107,8 +107,8 @@ Read `pinned` for fixed sentences and call `search(text)` on the current input f
 ## Built-in Chinese numeral pass
 
 `createChineseNumeralsDefinition()` converts exact compound integers, serial digit runs (`四零六零 → 4060`),
-decimals/versions, and percentages/per-milles locally while preserving single characters,
-idioms, approximations, colloquial shorthand, and clock times.
+decimals/versions, percentages/per-milles, and common aspect ratios (`四比三 → 4:3`, `16比九 → 16:9`) locally
+while preserving standalone digits, idioms, approximations, colloquial shorthand, and clock times.
 `normalizeChineseNumeral(raw)` exposes the same strict value normalizer for downstream change checks.
 
 ## Lift a morphism across external spans

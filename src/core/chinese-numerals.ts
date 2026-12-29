@@ -4,7 +4,8 @@
  * Converts exact compound integers (>= 2 chars), serial single-digit runs
  * (e.g. `四零六零 -> 4060`, `二〇二六 -> 2026`), decimals/spoken versions including
  * ASR half-converted mixed Arabic-Chinese forms (e.g. `零点零五 -> 0.05`,
- * `0点05 -> 0.05`, `1.8点0 -> 1.8.0`, `Qwen3点5B -> Qwen3.5B`), and
+ * `0点05 -> 0.05`, `1.8点0 -> 1.8.0`, `Qwen3点5B -> Qwen3.5B`),
+ * common aspect ratios (`四比三 -> 4:3`, `16比九 -> 16:9`), and
  * percentages/per-milles (e.g. `百分之五 -> 5%`, `百分之5 -> 5%`, `千分之十 -> 10‰`).
  * Preserves standalone single-character numerals, bare multipliers, idioms,
  * approximations, colloquial shorthand, clock times, and protected code/URL spans.
@@ -60,6 +61,9 @@ const NOVEMBER_SUFFIX_RE = /^(?:假期|长假|黄金周|期间|国庆|小长假)
 const CONGRESS_RE = /^(?:十八|十九|二十)$/u
 const CONGRESS_EXCLUDE_SUFFIX_RE = /^大(?![学道类洲])/u
 const TWELVE_IDIOM_SUFFIX_RE = /^分(?!(?:钟|秒|之))/u
+const ASPECT_RATIOS = new Set(['1:1', '2:1', '3:2', '4:3', '5:4', '16:9', '16:10', '21:9', '32:9'])
+const SPOKEN_RATIO_RE = /^([一二三四五六七八九十0-9]{1,3})[ \t　]*比[ \t　]*([一二三四五六七八九十0-9]{1,3})/u
+const COMPARISON_SUFFIX_RE = /^(?:个|更|(?:还要?|要)?(?:大(?!小)|小|多|少|高|低|长|短|快|慢|好|差|强|弱|贵|便宜))/u
 
 const PROTECTED_PHRASES: readonly string[] = [
   '三三两两', '七上八下', '一五一十', '九九八十一', '三七二十一', '十有八九', '八九不离十',
@@ -224,6 +228,33 @@ function parseDecimalIntegerHead(intPart: string): bigint | undefined {
   return parseStrictChineseInteger(intPart)
 }
 
+function isNumeralChar(ch: string): boolean {
+  return NUMERAL_CHAR.test(ch) || ASCII_DIGIT_RE.test(ch)
+}
+
+function scanAspectRatio(text: string, start: number): { end: number; value: string } | undefined {
+  const match = SPOKEN_RATIO_RE.exec(text.slice(start))
+  if (!match) return undefined
+  const end = start + match[0].length
+  const prev = text[start - 1] ?? ''
+  const next = text[end] ?? ''
+  // Don't pull a ratio out of a longer number, an identifier or a comparison.
+  if (NUMERAL_CHAR.test(prev) || NUMERAL_CHAR.test(next)) return undefined
+  if (ASCII_IDENT_CHAR.test(prev) || ASCII_IDENT_CHAR.test(next)) return undefined
+  const before = text.slice(0, start).trimEnd()
+  const after = text.slice(end).trimStart()
+  if (/[第周点.]/u.test(prev) || /^(?:点|\.\d)/u.test(after) || COMPARISON_SUFFIX_RE.test(after)) return undefined
+  if (before.endsWith('比') && isNumeralChar(before.slice(0, -1).trimEnd().at(-1) ?? '')) return undefined
+  if (after.startsWith('比') && isNumeralChar(after.slice(1).trimStart().charAt(0))) return undefined
+
+  const left = parseDecimalIntegerHead(match[1])
+  const right = parseDecimalIntegerHead(match[2])
+  if (left === undefined || right === undefined) return undefined
+  const value = `${left}:${right}`
+  if (!ASPECT_RATIOS.has(value) && !ASPECT_RATIOS.has(`${right}:${left}`)) return undefined
+  return { end, value }
+}
+
 function parseFracPart(part: string): string | undefined {
   if (ASCII_RUN_RE.test(part)) return part
   return parseSerialDigitRun(part)
@@ -252,12 +283,16 @@ function splitDecimalExpression(body: string): { readonly intPart: string; reado
  * Normalize an unambiguous Chinese or mixed Arabic-Chinese numeral expression into its
  * canonical Arabic value string for equivalence checks (e.g. `九万 -> '90000'`,
  * `三点五 -> '3.5'`, `0点05 -> '0.05'`, `1.8点0 -> '1.8.0'`, `百分之5 -> '5%'`,
- * `百分之零点零五 -> '0.05%'`, `千分之十 -> '10‰'`, `零三 -> '03'`, `两 -> '2'`).
+ * `百分之零点零五 -> '0.05%'`, `千分之十 -> '10‰'`, `四比三 -> '4:3'`, `零三 -> '03'`, `两 -> '2'`).
  * Returns `undefined` for ambiguous or colloquial forms such as `一百二`, `三万五`,
  * `百分之百`, or leading-zero multi-digit ASCII heads (`00点30`).
  */
 export function normalizeChineseNumeral(raw: string): string | undefined {
   if (!raw) return undefined
+  if (raw.includes('比')) {
+    const ratio = scanAspectRatio(raw, 0)
+    return ratio?.end === raw.length ? ratio.value : undefined
+  }
   let suffix = ''
   let body = raw
   if (body.startsWith('百分之')) {
@@ -396,7 +431,7 @@ export function matchChineseNumerals(
     let bodyStart = i
     if (text.startsWith('百分之', i) || text.startsWith('千分之', i)) {
       const next = text[i + 3]
-      if (next && (NUMERAL_CHAR.test(next) || ASCII_DIGIT_RE.test(next))) {
+      if (next && isNumeralChar(next)) {
         prefix = text.slice(i, i + 3)
         bodyStart = i + 3
       }
@@ -413,7 +448,8 @@ export function matchChineseNumerals(
       while (rawEnd < text.length && NUMERAL_CHAR.test(text[rawEnd])) rawEnd++
     }
     const decimalTail = scanDecimalTail(text, rawEnd)
-    const clusterEnd = decimalTail.end
+    const ratio = !prefix && decimalTail.end === rawEnd ? scanAspectRatio(text, i) : undefined
+    const clusterEnd = ratio?.end ?? decimalTail.end
 
     if (protectedEndAt(protectedSpans, rawEnd - 1) >= 0 || (clusterEnd > rawEnd && protectedEndAt(protectedSpans, clusterEnd - 1) >= 0)) {
       i = clusterEnd
@@ -435,7 +471,9 @@ export function matchChineseNumerals(
 
     const isDecimal = decimalTail.fracParts.length > 0
     let replacement: string | undefined
-    if (isDecimal) {
+    if (ratio) {
+      replacement = ratio.value
+    } else if (isDecimal) {
       if (!prefix && isClockTimeExpression(text, i, exprEnd, body, decimalTail.fracParts)) {
         i = clusterEnd
         continue
@@ -512,7 +550,7 @@ export function createChineseNumeralsDefinition(): MorphismDefinition<ChineseNum
   return {
     id: CHINESE_NUMERALS_ID,
     label: 'Chinese numerals',
-    description: 'Convert exact compound, serial, decimal and percentage Chinese numerals to Arabic digits locally.',
+    description: 'Convert Chinese integers, digit sequences, decimals, percentages and common aspect ratios locally.',
     role: 'rewrite',
     execution: 'local-deterministic',
     schema: CHINESE_NUMERALS_SCHEMA,

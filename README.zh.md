@@ -101,8 +101,8 @@ console.log(terms.patches[0].to, merged.patches[0].to) // 接口设置 API
 
 ## 内置中文数字转写算子
 
-`createChineseNumeralsDefinition()` 在本地精确转换复合整数、连读单汉字数字（如 `四零六零 → 4060`）、
-小数/版本号与百分/千分数，同时保留自然单字、成语、概数、口语省略与钟点时刻。
+`createChineseNumeralsDefinition()` 在本地精确转换复合整数、连读单汉字数字（如 `四零六零 → 4060`）、小数/版本号、
+百分/千分数和常见画幅比例（如 `四比三 → 4:3`、`16比九 → 16:9`），同时保留自然单字、成语、概数、口语省略与钟点时刻。
 导出的 `normalizeChineseNumeral(raw)` 可供下游变更校验器复用严格数值等价判定。
 
 ## 在外部区间上提升单个算子
