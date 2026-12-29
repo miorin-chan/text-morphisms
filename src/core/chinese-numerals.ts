@@ -2,9 +2,10 @@
  * Deterministic conservative Chinese numeral → Arabic numeral converter.
  *
  * Converts exact compound integers (>= 2 chars), serial single-digit runs
- * (e.g. `四零六零 -> 4060`, `二〇二六 -> 2026`), decimals/spoken versions
- * (e.g. `零点零五 -> 0.05`, `一点八点零 -> 1.8.0`), and percentages/per-milles
- * (e.g. `百分之五 -> 5%`, `千分之十 -> 10‰`).
+ * (e.g. `四零六零 -> 4060`, `二〇二六 -> 2026`), decimals/spoken versions including
+ * ASR half-converted mixed Arabic-Chinese forms (e.g. `零点零五 -> 0.05`,
+ * `0点05 -> 0.05`, `1.8点0 -> 1.8.0`, `Qwen3点5B -> Qwen3.5B`), and
+ * percentages/per-milles (e.g. `百分之五 -> 5%`, `百分之5 -> 5%`, `千分之十 -> 10‰`).
  * Preserves standalone single-character numerals, bare multipliers, idioms,
  * approximations, colloquial shorthand, clock times, and protected code/URL spans.
  */
@@ -40,6 +41,9 @@ const DIGIT_VALUES: Readonly<Record<string, bigint>> = {
 }
 
 const NUMERAL_CHAR = /^[零〇一二两三四五六七八九十百千万亿]$/u
+const ASCII_DIGIT_RE = /^[0-9]$/
+const ASCII_INT_HEAD_RE = /^(?:0|[1-9][0-9]*)$/
+const ASCII_RUN_RE = /^[0-9]+$/
 const SERIAL_RUN_RE = /^[零〇一二三四五六七八九]+$/u
 const LEADING_ZERO_PAIR_RE = /^[零〇][一二三四五六七八九]$/u
 const DECADE_PAIR_RE = /^[一二三四五六七八九][零〇]$/u
@@ -48,6 +52,8 @@ const ASCII_IDENT_CHAR = /^[A-Za-z0-9_]$/
 const CLAUSE_BREAK = /[，。！？；：、,.!?;:\r\n\ufffc]/u
 const TIME_OF_DAY_MARKER = /(?:上午|下午|中午|晚上|早上|清晨|凌晨|夜里|半夜|傍晚|今晚|明早|明晚)/u
 const CLOCK_SUFFIX_RE = /^(?:分(?!之)|钟|整|半|刻)/u
+const VERSION_PREFIX_RE = /(?<![A-Za-z0-9_])[vV]$/
+const DECIMAL_UNIT_SUFFIX_RE = /^(?:[%％‰]|倍|万|亿|秒|毫秒|微秒|元|块|米|厘米|毫米|千米|公里|克|千克|公斤|斤|吨|升|毫升|度|摄氏度|瓦|千瓦|伏|安|赫兹|[A-Za-z])/u
 const APPROX_SUFFIX_RE = /^(?:几|来[个位名条项块元天年岁次份米斤])/u
 const LUNAR_PREFIX_RE = /(?:正月|腊月|冬月|农历|阴历|初|大年)$/u
 const NOVEMBER_SUFFIX_RE = /^(?:假期|长假|黄金周|期间|国庆|小长假)/u
@@ -211,13 +217,25 @@ function parseSerialDigitRun(span: string): string | undefined {
   return out
 }
 
+function parseDecimalIntegerHead(intPart: string): bigint | undefined {
+  if (!intPart) return undefined
+  if (intPart === '两') return 2n
+  if (ASCII_INT_HEAD_RE.test(intPart)) return BigInt(intPart)
+  return parseStrictChineseInteger(intPart)
+}
+
+function parseFracPart(part: string): string | undefined {
+  if (ASCII_RUN_RE.test(part)) return part
+  return parseSerialDigitRun(part)
+}
+
 function parseDecimal(intPart: string, fracParts: readonly string[]): string | undefined {
   if (!fracParts.length) return undefined
-  const intVal = intPart === '两' ? 2n : parseStrictChineseInteger(intPart)
+  const intVal = parseDecimalIntegerHead(intPart)
   if (intVal === undefined) return undefined
   const fracValues: string[] = []
   for (const part of fracParts) {
-    const digits = parseSerialDigitRun(part)
+    const digits = parseFracPart(part)
     if (digits === undefined) return undefined
     fracValues.push(digits)
   }
@@ -225,16 +243,18 @@ function parseDecimal(intPart: string, fracParts: readonly string[]): string | u
 }
 
 function splitDecimalExpression(body: string): { readonly intPart: string; readonly fracParts: readonly string[] } | undefined {
-  const parts = body.split('点')
+  const parts = body.split(/[点.]/u)
   if (parts.length < 2) return undefined
   return { intPart: parts[0], fracParts: parts.slice(1) }
 }
 
 /**
- * Normalize an unambiguous Chinese numeral expression into its canonical Arabic value string
- * for equivalence checks (e.g. `九万 -> '90000'`, `三点五 -> '3.5'`, `百分之零点零五 -> '0.05%'`,
- * `千分之十 -> '10‰'`, `零三 -> '03'`, `两 -> '2'`). Returns `undefined` for ambiguous or
- * colloquial forms such as `一百二`, `三万五`, or `百分之百`.
+ * Normalize an unambiguous Chinese or mixed Arabic-Chinese numeral expression into its
+ * canonical Arabic value string for equivalence checks (e.g. `九万 -> '90000'`,
+ * `三点五 -> '3.5'`, `0点05 -> '0.05'`, `1.8点0 -> '1.8.0'`, `百分之5 -> '5%'`,
+ * `百分之零点零五 -> '0.05%'`, `千分之十 -> '10‰'`, `零三 -> '03'`, `两 -> '2'`).
+ * Returns `undefined` for ambiguous or colloquial forms such as `一百二`, `三万五`,
+ * `百分之百`, or leading-zero multi-digit ASCII heads (`00点30`).
  */
 export function normalizeChineseNumeral(raw: string): string | undefined {
   if (!raw) return undefined
@@ -249,7 +269,7 @@ export function normalizeChineseNumeral(raw: string): string | undefined {
   }
   if (!body) return undefined
 
-  if (body.includes('点')) {
+  if (body.includes('点') || body.includes('.')) {
     const split = splitDecimalExpression(body)
     if (!split) return undefined
     const decimal = parseDecimal(split.intPart, split.fracParts)
@@ -257,6 +277,7 @@ export function normalizeChineseNumeral(raw: string): string | undefined {
   }
 
   if (body === '两') return '2' + suffix
+  if (suffix && ASCII_INT_HEAD_RE.test(body)) return body + suffix
   if (body.length >= 2 && SERIAL_RUN_RE.test(body)) {
     const serial = parseSerialDigitRun(body)
     return serial === undefined ? undefined : serial + suffix
@@ -289,22 +310,33 @@ function isClockTimeExpression(text: string, start: number, end: number, intPart
   if (fracParts.length !== 1) return false
   const frac = fracParts[0]
   if (intPart === '两' && frac.length >= 2) return true
-  const intVal = intPart === '两' ? 2n : parseStrictChineseInteger(intPart)
+  const intVal = parseDecimalIntegerHead(intPart)
   if (intVal === undefined || intVal < 0n || intVal > 24n) return false
+  const leftClause = text.slice(Math.max(0, start - 16), start).split(CLAUSE_BREAK).at(-1) ?? ''
+  const rightTail = text.slice(end, Math.min(text.length, end + 8))
+  if (frac.length === 1) {
+    return TIME_OF_DAY_MARKER.test(leftClause) || CLOCK_SUFFIX_RE.test(rightTail)
+  }
   if (frac.length !== 2) return false
-  const fracDigits = parseSerialDigitRun(frac)
+  const fracDigits = parseFracPart(frac)
   if (fracDigits === undefined) return false
   const minutes = Number(fracDigits)
   if (minutes < 0 || minutes > 59) return false
-  const leftClause = text.slice(Math.max(0, start - 16), start).split(CLAUSE_BREAK).at(-1) ?? ''
-  const rightTail = text.slice(end, Math.min(text.length, end + 8))
+  if (ASCII_RUN_RE.test(frac) && intVal >= 1n) {
+    const leftPrefix = text.slice(Math.max(0, start - 2), start)
+    return !(VERSION_PREFIX_RE.test(leftPrefix) || DECIMAL_UNIT_SUFFIX_RE.test(rightTail))
+  }
   return TIME_OF_DAY_MARKER.test(leftClause) || CLOCK_SUFFIX_RE.test(rightTail)
 }
 
-function passesContextGuards(text: string, start: number, end: number, body: string): boolean {
+function passesContextGuards(text: string, start: number, end: number, body: string, isDecimal: boolean): boolean {
   const prev = start > 0 ? text[start - 1] : ''
   const next = end < text.length ? text[end] : ''
-  if (prev && next && ASCII_IDENT_CHAR.test(prev) && ASCII_IDENT_CHAR.test(next)) return false
+  if (isDecimal) {
+    if (prev === '_' || next === '_') return false
+  } else if (prev && next && ASCII_IDENT_CHAR.test(prev) && ASCII_IDENT_CHAR.test(next)) {
+    return false
+  }
 
   const left = text.slice(Math.max(0, start - 8), start)
   const right = text.slice(end, Math.min(text.length, end + 12))
@@ -321,9 +353,16 @@ function passesContextGuards(text: string, start: number, end: number, body: str
 function scanDecimalTail(text: string, pos: number): { readonly fracParts: string[]; readonly end: number } {
   const fracParts: string[] = []
   let cursor = pos
-  while (cursor + 1 < text.length && text[cursor] === '点' && SERIAL_DIGITS[text[cursor + 1]] !== undefined) {
+  while (cursor + 1 < text.length && (text[cursor] === '点' || text[cursor] === '.')) {
+    const first = text[cursor + 1]
     let end = cursor + 1
-    while (end < text.length && SERIAL_DIGITS[text[end]] !== undefined) end++
+    if (SERIAL_DIGITS[first] !== undefined) {
+      while (end < text.length && SERIAL_DIGITS[text[end]] !== undefined) end++
+    } else if (ASCII_DIGIT_RE.test(first)) {
+      while (end < text.length && ASCII_DIGIT_RE.test(text[end])) end++
+    } else {
+      break
+    }
     fracParts.push(text.slice(cursor + 1, end))
     cursor = end
   }
@@ -357,16 +396,22 @@ export function matchChineseNumerals(
     let bodyStart = i
     if (text.startsWith('百分之', i) || text.startsWith('千分之', i)) {
       const next = text[i + 3]
-      if (next && NUMERAL_CHAR.test(next)) {
+      if (next && (NUMERAL_CHAR.test(next) || ASCII_DIGIT_RE.test(next))) {
         prefix = text.slice(i, i + 3)
         bodyStart = i + 3
       }
     }
 
-    if (!prefix && !NUMERAL_CHAR.test(text[i])) { i++; continue }
+    const headChar = text[bodyStart]
+    const isAsciiHead = !!headChar && ASCII_DIGIT_RE.test(headChar)
+    if (!prefix && !NUMERAL_CHAR.test(text[i]) && !isAsciiHead) { i++; continue }
 
     let rawEnd = bodyStart
-    while (rawEnd < text.length && NUMERAL_CHAR.test(text[rawEnd])) rawEnd++
+    if (isAsciiHead) {
+      while (rawEnd < text.length && ASCII_DIGIT_RE.test(text[rawEnd])) rawEnd++
+    } else {
+      while (rawEnd < text.length && NUMERAL_CHAR.test(text[rawEnd])) rawEnd++
+    }
     const decimalTail = scanDecimalTail(text, rawEnd)
     const clusterEnd = decimalTail.end
 
@@ -377,7 +422,7 @@ export function matchChineseNumerals(
 
     let body = text.slice(bodyStart, rawEnd)
     let exprEnd = clusterEnd
-    if (hasTrailingMeasureLiang(body, decimalTail.fracParts)) {
+    if (!isAsciiHead && hasTrailingMeasureLiang(body, decimalTail.fracParts)) {
       body = body.slice(0, -1)
       exprEnd = rawEnd - 1
     }
@@ -388,8 +433,9 @@ export function matchChineseNumerals(
       continue
     }
 
+    const isDecimal = decimalTail.fracParts.length > 0
     let replacement: string | undefined
-    if (decimalTail.fracParts.length > 0) {
+    if (isDecimal) {
       if (!prefix && isClockTimeExpression(text, i, exprEnd, body, decimalTail.fracParts)) {
         i = clusterEnd
         continue
@@ -399,11 +445,11 @@ export function matchChineseNumerals(
         replacement = prefix === '百分之' ? `${decimal}%` : prefix === '千分之' ? `${decimal}‰` : decimal
       }
     } else if (prefix) {
-      const intVal = parseStrictChineseInteger(body)
+      const intVal = parseDecimalIntegerHead(body)
       if (intVal !== undefined) {
         replacement = prefix === '百分之' ? `${intVal}%` : `${intVal}‰`
       }
-    } else if (body.length >= 2) {
+    } else if (!isAsciiHead && body.length >= 2) {
       if (SERIAL_RUN_RE.test(body)) {
         if (body.length >= 3) {
           replacement = parseSerialDigitRun(body)
@@ -418,7 +464,7 @@ export function matchChineseNumerals(
       }
     }
 
-    if (replacement !== undefined && replacement !== rawSpan && passesContextGuards(text, i, exprEnd, body)) {
+    if (replacement !== undefined && replacement !== rawSpan && passesContextGuards(text, i, exprEnd, body, isDecimal)) {
       patches.push({
         start: i,
         end: exprEnd,

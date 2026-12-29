@@ -168,6 +168,18 @@ test('normalizeChineseNumeral returns canonical values for unambiguous forms and
   assert.equal(normalizeChineseNumeral('三点五'), '3.5')
   assert.equal(normalizeChineseNumeral('百分之零点零五'), '0.05%')
   assert.equal(normalizeChineseNumeral('千分之十'), '10‰')
+  assert.equal(normalizeChineseNumeral('0点05'), '0.05')
+  assert.equal(normalizeChineseNumeral('3点5'), '3.5')
+  assert.equal(normalizeChineseNumeral('3点五'), '3.5')
+  assert.equal(normalizeChineseNumeral('三点5'), '3.5')
+  assert.equal(normalizeChineseNumeral('1.8点0'), '1.8.0')
+  assert.equal(normalizeChineseNumeral('1点8.0'), '1.8.0')
+  assert.equal(normalizeChineseNumeral('百分之5'), '5%')
+  assert.equal(normalizeChineseNumeral('百分之0.05'), '0.05%')
+  assert.equal(normalizeChineseNumeral('百分之0点05'), '0.05%')
+  assert.equal(normalizeChineseNumeral('百分之十二点5'), '12.5%')
+  assert.equal(normalizeChineseNumeral('千分之10'), '10‰')
+  assert.equal(normalizeChineseNumeral('千分之2.5'), '2.5‰')
   assert.equal(normalizeChineseNumeral('零三'), '03')
   assert.equal(normalizeChineseNumeral('两'), '2')
   assert.equal(normalizeChineseNumeral('十'), '10')
@@ -177,7 +189,64 @@ test('normalizeChineseNumeral returns canonical values for unambiguous forms and
   assert.equal(normalizeChineseNumeral('百分之百'), undefined)
   assert.equal(normalizeChineseNumeral('二十两'), undefined)
   assert.equal(normalizeChineseNumeral('一万零两千'), undefined)
+  assert.equal(normalizeChineseNumeral('00点30'), undefined)
   assert.equal(normalizeChineseNumeral(''), undefined)
+})
+
+test('converts mixed arabic-chinese decimals, versions, and percentages while preserving ambiguous clock times', () => {
+  const cases: readonly (readonly [string, string])[] = [
+    ['0点05', '0.05'],
+    ['3点5', '3.5'],
+    ['2点5G', '2.5G'],
+    ['Qwen3点5B', 'Qwen3.5B'],
+    ['Qwen三点五B', 'Qwen3.5B'],
+    ['TLS1点3', 'TLS1.3'],
+    ['3点五', '3.5'],
+    ['三点5', '3.5'],
+    ['3点一四', '3.14'],
+    ['100点25', '100.25'],
+    ['2点75', '2.75'],
+    ['3点1415', '3.1415'],
+    ['1点25倍', '1.25倍'],
+    ['1点25万', '1.25万'],
+    ['3点15%', '3.15%'],
+    ['1点44MB', '1.44MB'],
+    ['v2点15', 'v2.15'],
+    ['版本v2点15', '版本v2.15'],
+    ['v0点4点1', 'v0.4.1'],
+    ['1.8点0', '1.8.0'],
+    ['1点8.0', '1.8.0'],
+    ['192点168点1点1', '192.168.1.1'],
+    ['百分之5', '5%'],
+    ['百分之0.05', '0.05%'],
+    ['百分之0点05', '0.05%'],
+    ['百分之十二点5', '12.5%'],
+    ['千分之10', '10‰'],
+    ['千分之2.5', '2.5‰'],
+  ]
+  for (const [input, expected] of cases) {
+    assert.equal(apply(input), expected, input)
+  }
+
+  const unchanged: readonly string[] = [
+    '我们3点15开会',
+    '改到10点30',
+    '14点00集合',
+    '下午3点15',
+    '00点30',
+    '下午3点5分',
+    '3点5分',
+    '凌晨0点05',
+    '0点05分',
+    '第3点',
+    '有3点建议',
+    'foo_3点5_bar',
+    '用 `Qwen3点5B` 测试',
+  ]
+  for (const input of unchanged) {
+    assert.equal(apply(input), input, input)
+  }
+  assert.deepEqual(matchChineseNumerals('3.14'), [])
 })
 
 test('respects glossary protectedRanges without requiring a glossary to run', () => {
