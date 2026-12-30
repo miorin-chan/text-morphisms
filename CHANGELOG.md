@@ -2,6 +2,11 @@
 
 All notable changes to `@miorin/text-morphisms` are documented in this file.
 
+## 0.1.2 — 2026-12-30
+
+- Normalize common spoken aspect ratios such as `十六比九` and `16比九` to `16:9` in the Chinese numerals pass.
+  Leave ordinary comparisons, code and URLs unchanged.
+
 ## 0.1.1 — 2026-12-29
 
 - Added deterministic Chinese-numerals rewrite morphism with support for mixed Arabic-Chinese decimals,
