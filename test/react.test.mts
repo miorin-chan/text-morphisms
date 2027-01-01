@@ -19,6 +19,7 @@ import {
   type PipelineSpec,
 } from '../dist/core/index.js'
 import {
+  InlineTermReview,
   MORPHISMS_DEFAULT_CSS,
   MorphismsPrimitivesProvider,
   PipelineEditor,
@@ -30,6 +31,21 @@ import {
 } from '../dist/react/index.js'
 
 const pkgRoot = resolve(fileURLToPath(new URL('..', import.meta.url)))
+
+test('inline term choices show both spellings once at each original offset, including unselected aliases', () => {
+  const text = '🙂 github 和米奥林。'
+  const items = [{ start: 3, end: 9, to: 'GitHub' }, { start: 11, end: 14, to: 'Miorin' }]
+  const render = (selection: Set<number>, changes = items) => renderToStaticMarkup(React.createElement(InlineTermReview, {
+    text, items: changes, isSelected: item => selection.has(item.start), onToggle: () => assert.fail(),
+    previousLabel: 'Previous', nextLabel: 'Next',
+  }))
+  const markup = render(new Set([3]))
+  assert.match(markup, /data-term-start="3" aria-pressed="true"/)
+  assert.match(markup, /data-term-start="11" aria-pressed="false"/)
+  assert.equal(markup.replace(/<[^>]+>/g, ''), '🙂 github→GitHub 和米奥林→Miorin。1 / 2')
+  assert.match(render(new Set([11])), /data-term-start="11" aria-pressed="true"/)
+  assert.throws(() => render(new Set(), items.toReversed()), /overlaps or precedes/)
+})
 
 test('adding a third pass reuses the menu, config form, reorder controls, JSON replay and undo', async () => {
   const seen: string[] = []
