@@ -12,7 +12,7 @@ Ships ES modules and TypeScript declarations with zero runtime dependencies.
 - `@miorin/text-morphisms` / `@miorin/text-morphisms/core` — zero Node, DOM, React, or host dependencies.
 - `@miorin/text-morphisms/glossary` — layered rules, longest-match scanning, suggestions, and personal references.
 - `@miorin/text-morphisms/react` — isomorphic controlled `<PipelineEditor>`, `<SchemaConfigForm>`,
-  and `<RewriteReview>` with pluggable `MorphismsPrimitives`.
+  `<RewriteReview>`, and `<InlineTermReview>`.
 
 ## Core usage
 
@@ -133,5 +133,14 @@ import { MorphismsPrimitivesProvider, PipelineEditor, RewriteReview } from '@mio
 
 Wrap with `MorphismsPrimitivesProvider` to inject host UI controls (or omit it
 to use the built-in zero-dependency default primitives).
+
+For a single set of terminology suggestions, import `InlineTermReview` and `INLINE_TERM_REVIEW_CSS` from the same entry.
+Include the CSS once in your stylesheet. Pass the original `text` and `items` sorted
+by `start` with non-overlapping UTF-16 ranges `[start, end)` and the replacement `to`.
+Supply `previousLabel` and `nextLabel` in the UI language.
+Initialize the selection from each rule’s `preselect` value.
+Use `isSelected(item)` and `onToggle(item, selected)` to track choices by occurrence.
+The host decides when to apply changes and can render actions for the current term through the `children` function.
+Set `autoFocus` when opening from the keyboard.
 
 See [DESIGN.md](DESIGN.md) for the morphism algebra, glossary semantics, and review invariants.

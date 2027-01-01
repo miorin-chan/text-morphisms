@@ -10,8 +10,8 @@
 
 - `@miorin/text-morphisms` / `@miorin/text-morphisms/core`：全环境运行，零 Node / DOM / React / DSH 依赖。
 - `@miorin/text-morphisms/glossary` 提供术语分层、最长匹配、建议算子和个人参考。
-- `@miorin/text-morphisms/react`：同构受控 `<PipelineEditor>`、`<SchemaConfigForm>` 与 `<RewriteReview>`，
-  支持通过 `MorphismsPrimitivesProvider` 注入宿主原生控件。
+- `@miorin/text-morphisms/react` 提供同构受控的 `<PipelineEditor>`、`<SchemaConfigForm>`、
+  `<RewriteReview>` 与 `<InlineTermReview>`。
 
 ## 核心用法
 
@@ -126,5 +126,12 @@ import { MorphismsPrimitivesProvider, PipelineEditor, RewriteReview } from '@mio
 ```
 
 默认自带零依赖基础控件；传入 `MorphismsPrimitivesProvider` 即可无缝替换为宿主原生控件与主题样式。
+
+对照一组术语建议时，从同一入口导入 `InlineTermReview` 和 `INLINE_TERM_REVIEW_CSS`，样式只需加载一次。
+传入原文 `text` 和按起点排序的 `items`。每项提供不重叠的 UTF-16 区间 `[start, end)` 与新写法 `to`。
+用 `previousLabel` 和 `nextLabel` 提供本地化的导航名称。
+按每项的 `preselect` 初始化选择，用 `isSelected(item)` 和 `onToggle(item, selected)` 逐处记录决定。
+宿主可用 `children` 函数渲染当前词的操作，并决定何时写回。
+键盘打开时可设置 `autoFocus`。
 
 完整算子代数、术语匹配和审阅语义见 [DESIGN.md](DESIGN.md)。
