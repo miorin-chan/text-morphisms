@@ -9,7 +9,6 @@ export {
   type MorphismsLocale,
   type MorphismsMessages,
 } from './messages.js'
-export { InlineTermReview, INLINE_TERM_REVIEW_CSS, type InlineTermReviewProps } from './inline-term-review.js'
 export { PipelineEditor, type PipelineEditorProps } from './pipeline-editor.js'
 export {
   DEFAULT_MORPHISMS_PRIMITIVES,
