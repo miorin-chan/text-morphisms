@@ -180,7 +180,7 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
 `glossary-suggestions` 通过 `resolveRef('glossary', 'active')` 取得当前输入的扫描结果，同步生成补丁。
 `meta.source` 标识规则来源，`meta.ruleKey` 保留可停用的原始键，包括 `IP 地址` 对应的 `ip地址`。
 草稿可在同一份原文上分别调用两个算子，使用同一次扫描的候选和占用区间。
-预选只决定初始勾选，写入由编辑器控制。
+预选只决定预览的初始写法，写入由编辑器控制。
 
 `GlossaryRequest` 和 `GlossaryViews` 描述同一次查询所需的缩写与个人参考视图。
 `personalReferences(index, vocabulary)` 从完整匹配中筛出个人规则，按键去重。
@@ -290,7 +290,7 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
 
 ## 界面形态（`@miorin/text-morphisms/react`）
 
-提供两套同构、无宿主耦合的受控 React 组件，
+提供同构、无宿主耦合的受控 React 组件，
 遵循可插拔 UI 原语契约（`MorphismsPrimitives`）与可注入本地化文案（`messages` / `translate`，内置中英默认文案）：
 
 ### 1. 有序管线编排界面（`<PipelineEditor>`）
@@ -313,13 +313,21 @@ Schema 校验错误统一返回结构化 `{ path, code, params }`，不硬编码
     以及在复合改写块上按 `steps` 分步回退（保留前置确定性改写、单独撤销后置模型改写）；
   - 清晰标注来源节点、跨步溯源、行内 span 级 `advisories` 以及顶部的整体 `PassageMeta` 风险条。
 
+### 3. 行内术语校对（`<InlineTermReview>`）
+
+在同一句原文中逐处对照写法，未预选的别名也能直接看到候选。
+采用时划去原词并突出新写法，保留时让原词保持清晰、候选退为次要。
+点按一处只切换这一处，方向键在各处之间移动，回车和空格切换当前选择。
+指针打开时不抢焦点，键盘用户能辨认焦点。
+宿主决定当前词的操作、关闭和批量写回方式。
+
 ## 子路径分层与不变量
 
 | 子路径 | 运行环境 | 职责与边界 |
 | --- | --- | --- |
 | `@miorin/text-morphisms`（重导出 `./core`） | 全环境（零 Node / DOM / React / DSH） | 核心类型、管线执行器、`validatePatches`、`validateSpans`、`chunkMorphism`、`diffToPatches`、headless 审阅状态机、动态 Schema 与校验、注册表、内置 `spaced-acronyms` 与 `chinese-numerals` 算子及 `normalizeChineseNumeral`。 |
 | `@miorin/text-morphisms/glossary` | 同 `./core` | 术语分层、索引、建议算子和参考视图。只导入核心类型，核心也无需加载词表。 |
-| `@miorin/text-morphisms/react` | 浏览器 / React 18–19（零 DSH） | `<PipelineEditor>`、`<SchemaConfigForm>`、`<RewriteReview>`、内置默认原语与中英默认文案。 |
+| `@miorin/text-morphisms/react` | 浏览器 / React 18–19（零 DSH） | `<PipelineEditor>`、`<SchemaConfigForm>`、`<RewriteReview>`、`<InlineTermReview>`、内置默认原语与中英默认文案。 |
 
 ### 必须维持的不变量
 
