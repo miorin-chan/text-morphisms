@@ -3,9 +3,10 @@
  * Skips fenced code blocks, inline backtick spans, URLs, and leading-sigil paths.
  */
 
-const BOUNDARY_PUNCT = /[\s，。！？；：、（）「」『』“”‘’\[\]()\ufffc]/
-const URL_TOKEN = /^(?:https?|file):\/\/[^\s，。！？；：、（）「」『』“”‘’\[\]()\ufffc]+/i
-const PATH_TOKEN = /^[/\\@][^\s，。！？；：、（）「」『』“”‘’\[\]()\ufffc]+/
+const CJK_DELIMITERS = '，。！？；：、（）《》〈〉「」『』“”‘’【】〔〕〖〗［］｛｝'
+const BOUNDARY_PUNCT = new RegExp(`[\\s${CJK_DELIMITERS}\\[\\]()\\ufffc]`, 'u')
+const URL_TOKEN = new RegExp(`^(?:https?|file):\\/\\/[^\\s${CJK_DELIMITERS}\\[\\]()\\ufffc]+`, 'iu')
+const PATH_TOKEN = new RegExp(`^[/\\\\@][^\\s${CJK_DELIMITERS}\\[\\]()\\ufffc]+`, 'u')
 
 export function scanProtectedSpans(text: string): readonly (readonly [number, number])[] {
   const spans: [number, number][] = []

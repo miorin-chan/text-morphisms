@@ -94,6 +94,7 @@ test('Guard 4 skips fenced code blocks, inline code, URLs, paths, operators, and
     '```',
     '行内代码 `A P I` 和 ``D S H `x` `` 不改。',
     '路径 /A P I、x = A P I、A P I()、A P I.js、https://example.com/A P I 均跳过。',
+    '查看《https://example.com/a/b》与《A P I》文档。',
     '芯片\ufffcA P I\ufffc后正常合并。',
   ].join('\n')
 
@@ -105,6 +106,7 @@ test('Guard 4 skips fenced code blocks, inline code, URLs, paths, operators, and
     '```',
     '行内代码 `A P I` 和 ``D S H `x` `` 不改。',
     '路径 /A P I、x = A P I、A P I()、A P I.js、https://example.com/A P I 均跳过。',
+    '查看《https://example.com/a/b》与《API》文档。',
     '芯片\ufffcAPI\ufffc后正常合并。',
   ].join('\n')
 

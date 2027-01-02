@@ -149,8 +149,31 @@ test('skip identifiers, code, URL, email, package, path and symbol fragments but
     'github+x', '$github', 'github++',
     'github()', 'call(github)', 'obj.github', 'github[1]', 'github?.id', 'github::rust', 'github=value',
     '`github`', '`use github for rust`', '```let github = rust```', 'const github = rust', 'github + rust',
+    'github’s', "github's", 'const s = "github"', "import 'rust'",
   ]) assert.deepEqual(index.scan(draft).matches, [], draft)
   assert.deepEqual(index.scan('看github，mlx好。Use (github) or rust.').matches.map(change => change.from), ['github', 'mlx', 'github', 'rust'])
+  assert.deepEqual(
+    index.scan('《github》「mlx」“rust”‘http’【https】\ufffcgithub').matches.map(change => change.from),
+    ['github', 'mlx', 'rust', 'http', 'https', 'github'],
+  )
+})
+
+test('paired CJK quotes, book-title marks, and chip atoms preserve delimiters around dictated terms', () => {
+  const index = compile([], [
+    { from: '武艺全书', to: '5e全书' },
+    { from: '五亿全书', to: '5e全书' },
+  ])
+  const draft = '我在看《武艺全书》和《五亿全书》，还有〈武艺全书〉、“五亿全书”、「武艺全书」、『五亿全书』、【武艺全书】、‘五亿全书’、\ufffc武艺全书，跳过《/tmp/武艺全书》。'
+  const matches = index.scan(draft).matches
+  assert.deepEqual(matches.map(change => change.from), [
+    '武艺全书', '五亿全书', '武艺全书', '五亿全书', '武艺全书', '五亿全书', '武艺全书', '五亿全书', '武艺全书',
+  ])
+  assert.ok(matches.every(change => change.to === '5e全书'))
+  const applied = applyPatches(draft, matches.map(({ start, end, to }) => ({ start, end, to })))
+  assert.equal(
+    applied,
+    '我在看《5e全书》和《5e全书》，还有〈5e全书〉、“5e全书”、「5e全书」、『5e全书』、【5e全书】、‘5e全书’、\ufffc5e全书，跳过《/tmp/武艺全书》。',
+  )
 })
 
 test('a compiled index supports thousands of public entries and is independent of later edits', () => {

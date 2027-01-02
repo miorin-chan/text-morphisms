@@ -175,8 +175,8 @@ export function mergeTerms(base: readonly Rule[], global: readonly Rule[], works
 
 // Non-Han identifiers are indivisible. Han names can occur inside continuous
 // speech. Offsets come from matchAll on a length-preserving ASCII case fold.
-const token = /`[^`]*`|[/\\@][^\s，。！？；、]*|[\p{Zs}\t]+|\+\+|(?:(?!\p{Script=Han})[\p{L}\p{M}\p{N}_])+|./gsu
-const separate = /^[\p{Script=Han}\p{Extended_Pictographic}\s，。！？；：、（）…,;]$/u
+const token = /`[^`]*`|[/\\@][^\s\ufffc，。！？；：、（）《》〈〉「」『』“”‘’【】〔〕〖〗［］｛｝]*|[\p{Zs}\t]+|\+\+|(?:(?!\p{Script=Han})[\p{L}\p{M}\p{N}_])+|./gsu
+const separate = /^[\p{Script=Han}\p{Extended_Pictographic}\s\ufffc，。！？；：、（）《》〈〉「」『』“”【】〔〕〖〗［］｛｝…—～·,;]$/u
 
 interface Token { key: string, start: number }
 
@@ -187,8 +187,8 @@ function boundary(tokens: Token[], index: number, direction: -1 | 1) {
   if (adjacent === ' ' && beyond && /^[=+<>|&{}]$/u.test(beyond)) return false
   if (!adjacent || separate.test(adjacent)) return true
   if (/\p{Script=Han}/u.test(tokens[index].key) && /^[\p{L}\p{N}]+$/u.test(adjacent)) return true
-  // A sentence stop is fine, a file extension, URL query or method call isn't.
-  if (direction > 0 ? !/^[.!?:)]$/u.test(adjacent) : adjacent !== '(') return false
+  // A sentence stop or outer quote/parenthesis is fine; an extension, URL query, contraction or call isn't.
+  if (direction > 0 ? !/^[.!?:)’]$/u.test(adjacent) : !/^[(‘]$/u.test(adjacent)) return false
   return !beyond || separate.test(beyond)
 }
 
