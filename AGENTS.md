@@ -12,4 +12,4 @@ Package-specific rules for `@miorin/text-morphisms`, supplementing the enclosing
   and React imports (enforced by `tsconfig.core.json` with `lib: ["ES2022"]`, `types: []`).
 - Keep `./react` (`src/react/`) isomorphic with pluggable UI primitives (`MorphismsPrimitives`)
   and zero Node ambient types.
-- Run `npm run check` and `npm pack --dry-run` before reporting complete.
+- Run `pnpm run check` and `pnpm pack --dry-run` before reporting complete.
